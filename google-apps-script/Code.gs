@@ -2684,11 +2684,29 @@ function handleBatchStudentAttendance_(ss, scans, actor) {
 
   var studentById = {};
   var studentByCode = {};
+  var studentByNoZero = {};
   for (var i = 0; i < students.length; i++) {
     var st = students[i];
     studentById[String(st.id)] = st;
-    if (st.barcodeCard) studentByCode[String(st.barcodeCard).trim().toLowerCase()] = st;
-    if (st.nis) studentByCode[String(st.nis).trim().toLowerCase()] = st;
+    var rfidKey = String(st.barcodeCard || '').trim().toLowerCase();
+    var nisnKey = String(st.nisn || '').trim().toLowerCase();
+    var nisKey = String(st.nis || '').trim().toLowerCase();
+    if (rfidKey) studentByCode[rfidKey] = st;
+    if (nisnKey && !studentByCode[nisnKey]) studentByCode[nisnKey] = st;
+    if (nisKey && !studentByCode[nisKey]) studentByCode[nisKey] = st;
+
+    var codeCandidates = [rfidKey, nisnKey, nisKey];
+    for (var cc = 0; cc < codeCandidates.length; cc++) {
+      var ck = codeCandidates[cc];
+      if (ck && /^\d{5,}$/.test(ck)) {
+        var noZero = ck.replace(/^0+/, '') || '0';
+        if (!studentByNoZero[noZero]) {
+          studentByNoZero[noZero] = st;
+        } else if (studentByNoZero[noZero].id !== st.id) {
+          studentByNoZero[noZero] = 'AMBIGUOUS';
+        }
+      }
+    }
   }
 
   var classMap = {};
@@ -2774,7 +2792,14 @@ function handleBatchStudentAttendance_(ss, scans, actor) {
     if (item.studentId && studentById[String(item.studentId)]) {
       student = studentById[String(item.studentId)];
     } else if (item.barcodeCard) {
-      student = studentByCode[String(item.barcodeCard).trim().toLowerCase()];
+      var lookupKey = String(item.barcodeCard).trim().toLowerCase();
+      student = studentByCode[lookupKey] || null;
+      if (!student && /^\d{5,}$/.test(lookupKey)) {
+        var nz = lookupKey.replace(/^0+/, '') || '0';
+        if (studentByNoZero[nz] && studentByNoZero[nz] !== 'AMBIGUOUS') {
+          student = studentByNoZero[nz];
+        }
+      }
     }
 
     if (!student) {

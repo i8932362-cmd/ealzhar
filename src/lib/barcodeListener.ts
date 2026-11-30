@@ -1,13 +1,13 @@
 import { useEffect, useRef } from 'react';
 
-// Hook to capture USB / RFID / Bluetooth keyboard-wedge hardware scanners
-// Hardware scanners type characters very quickly (< 40ms per char)
-// With auto-submit, presensi automatically triggers without requiring 'Enter'
+// Global listener for USB / RFID / Bluetooth keyboard-wedge scanners.
+// Automatically triggers without requiring any mouse click or Enter key.
 export function useHardwareBarcodeScanner(
   onScan: (scannedCode: string) => void,
   enabled: boolean = true,
   options?: {
     matchDirectly?: (candidate: string) => boolean;
+    shouldDeferImmediateMatch?: (candidate: string) => boolean;
     autoSubmitDelayMs?: number;
   }
 ) {
@@ -35,24 +35,25 @@ export function useHardwareBarcodeScanner(
     };
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      // Don't intercept if user is typing in standard text inputs or textareas,
-      // EXCEPT when targeted at the dedicated scanner-trap-input
-      const target = e.target as HTMLElement;
+      // Skip when focus is already inside an input/textarea/select/contentEditable
+      // (#scanner-trap-input has its own dedicated onChange + Enter auto-submit handler)
+      const target = e.target as HTMLElement | null;
       if (
         target &&
-        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
       ) {
-        if (target.id !== 'scanner-trap-input') {
-          return;
-        }
+        return;
       }
 
       const currentTime = Date.now();
       const timeDiff = currentTime - lastKeyTimeRef.current;
       lastKeyTimeRef.current = currentTime;
 
-      // Reset buffer if more than 250ms elapsed between manual keys
-      if (timeDiff > 250) {
+      // Reset buffer if idle for more than 850ms between unrelated keystrokes
+      if (timeDiff > 850) {
         bufferRef.current = '';
         if (timerRef.current) {
           clearTimeout(timerRef.current);
@@ -60,7 +61,6 @@ export function useHardwareBarcodeScanner(
         }
       }
 
-      // If scanner sends Enter or Tab, flush immediately
       if (e.key === 'Enter' || e.key === 'Tab') {
         const code = bufferRef.current.trim();
         if (code.length >= 3) {
@@ -70,24 +70,36 @@ export function useHardwareBarcodeScanner(
         return;
       }
 
+      if (e.key === 'Backspace') {
+        if (bufferRef.current.length > 0) {
+          bufferRef.current = bufferRef.current.slice(0, -1);
+        }
+        return;
+      }
+
       // Collect single printable characters
       if (e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) {
         bufferRef.current += e.key;
         const currentOpts = optionsRef.current;
+        const candidate = bufferRef.current.trim();
 
-        // 1. Instant match check: If current buffer directly matches a known student NIS or card code
-        if (currentOpts?.matchDirectly && currentOpts.matchDirectly(bufferRef.current.trim())) {
+        const isDirect = Boolean(currentOpts?.matchDirectly && currentOpts.matchDirectly(candidate));
+        const shouldDefer = Boolean(
+          currentOpts?.shouldDeferImmediateMatch && currentOpts.shouldDeferImmediateMatch(candidate)
+        );
+
+        // Immediate auto-submit when matched cleanly without longer prefix collision
+        if (isDirect && !shouldDefer) {
           e.preventDefault();
           flushBuffer();
           return;
         }
 
-        // 2. Auto-submit debounce: Automatically send without Enter when scanner finishes typing
         if (timerRef.current) {
           clearTimeout(timerRef.current);
         }
 
-        const autoSubmitDelay = currentOpts?.autoSubmitDelayMs ?? 80;
+        const autoSubmitDelay = isDirect ? 160 : (currentOpts?.autoSubmitDelayMs ?? 120);
         timerRef.current = setTimeout(() => {
           if (bufferRef.current.trim().length >= 3) {
             flushBuffer();

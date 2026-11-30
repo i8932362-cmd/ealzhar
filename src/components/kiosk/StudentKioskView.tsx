@@ -35,7 +35,9 @@ import {
   findBestFaceMatch,
   parseCameraError,
 } from '../../lib/faceDetection.ts';
+import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
 import { useHardwareBarcodeScanner } from '../../lib/barcodeListener.ts';
+import { matchStudentByScanCode } from '../../lib/studentMatcher.ts';
 import {
   playSuccessChime,
   playErrorBeep,
@@ -161,11 +163,20 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
   const facingModeRef = useRef<'user' | 'environment'>('user');
   facingModeRef.current = facingMode;
 
-  // Auto-submit scan refs & deduplication
+  // Auto-submit scan refs, camera barcode refs & auto-face stability deduplication
   const scanInputRef = useRef<HTMLInputElement | null>(null);
   const manualDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastSubmittedScanRef = useRef<{ code: string; at: number }>({ code: '', at: 0 });
   const alertedExpiredIdsRef = useRef<Set<string>>(new Set());
+  const isBarcodeDetectingRef = useRef<boolean>(false);
+  const lastBarcodeDetectTimeRef = useRef<number>(0);
+  const barcodeDetectorRef = useRef<any>(null);
+  const html5QrFallbackRef = useRef<Html5Qrcode | null>(null);
+  const barcodeCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const lastCameraBarcodeRef = useRef<{ code: string; at: number }>({ code: '', at: 0 });
+  const faceStableFramesRef = useRef<Map<string, number>>(new Map());
+  const autoFaceAttemptRef = useRef<Map<string, number>>(new Map());
+  const handleScanCardRef = useRef<(code: string, fromCamera?: boolean) => Promise<void>>(async () => {});
 
   const studentFaceTemplates = useMemo(() => {
     return faceTemplates.filter(
@@ -253,6 +264,13 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
 
     void startCamera();
 
+    // Auto-focus scan input on desktop/fine-pointer devices so typing NISN/NIS/RFID needs zero clicks
+    if (typeof window !== 'undefined' && window.matchMedia?.('(pointer: fine)')?.matches) {
+      setTimeout(() => {
+        scanInputRef.current?.focus({ preventScroll: true });
+      }, 150);
+    }
+
     const detachResumeListeners = attachCameraResumeListeners({
       getStream: () => streamRef.current,
       getVideo: () => videoRef.current,
@@ -269,8 +287,24 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
       detachResumeListeners();
       stopCamera();
       if (manualDebounceRef.current) clearTimeout(manualDebounceRef.current);
+      try {
+        html5QrFallbackRef.current?.clear();
+      } catch {
+        // Ignore cleanup errors
+      }
+      html5QrFallbackRef.current = null;
     };
   }, []);
+
+  // Re-focus scan input on desktop when modals close
+  useEffect(() => {
+    if (!showManualModal && !showToiletModal && typeof window !== 'undefined' && window.matchMedia?.('(pointer: fine)')?.matches) {
+      const t = setTimeout(() => {
+        scanInputRef.current?.focus({ preventScroll: true });
+      }, 80);
+      return () => clearTimeout(t);
+    }
+  }, [showManualModal, showToiletModal]);
 
   useEffect(() => {
     if (!isCameraActive || !streamRef.current || !videoRef.current) return;
@@ -483,6 +517,81 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
               isDetectingRef.current = false;
             });
         }
+
+        // Automatic Barcode / QR scanning directly from the same active camera video
+        const supportsNativeBarcode = typeof window !== 'undefined' && 'BarcodeDetector' in window;
+        const barcodeInterval = supportsNativeBarcode ? 300 : 850;
+        if (!isBarcodeDetectingRef.current && now - lastBarcodeDetectTimeRef.current >= barcodeInterval && studentsRef.current.length > 0) {
+          isBarcodeDetectingRef.current = true;
+          lastBarcodeDetectTimeRef.current = now;
+
+          const detectCameraBarcode = async () => {
+            try {
+              let rawDecoded = '';
+              if (supportsNativeBarcode) {
+                if (!barcodeDetectorRef.current) {
+                  const BD = (window as any).BarcodeDetector;
+                  barcodeDetectorRef.current = new BD({
+                    formats: ['code_128', 'qr_code', 'code_39', 'ean_13', 'ean_8'],
+                  });
+                }
+                const found = await barcodeDetectorRef.current.detect(video);
+                if (Array.isArray(found) && found.length > 0) {
+                  rawDecoded = String(found[0]?.rawValue || '').trim();
+                }
+              } else if (typeof document !== 'undefined' && document.getElementById('kiosk-barcode-decoder-slot')) {
+                if (!html5QrFallbackRef.current) {
+                  html5QrFallbackRef.current = new Html5Qrcode('kiosk-barcode-decoder-slot', {
+                    verbose: false,
+                    useBarCodeDetectorIfSupported: false,
+                    formatsToSupport: [
+                      Html5QrcodeSupportedFormats.CODE_128,
+                      Html5QrcodeSupportedFormats.QR_CODE,
+                      Html5QrcodeSupportedFormats.CODE_39,
+                      Html5QrcodeSupportedFormats.EAN_13,
+                    ],
+                  });
+                }
+                if (!barcodeCanvasRef.current) {
+                  barcodeCanvasRef.current = document.createElement('canvas');
+                }
+                const bCanvas = barcodeCanvasRef.current;
+                const scale = Math.min(1, 640 / Math.max(1, video.videoWidth));
+                bCanvas.width = Math.max(1, Math.round(video.videoWidth * scale));
+                bCanvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+                const bCtx = bCanvas.getContext('2d');
+                if (bCtx) {
+                  bCtx.drawImage(video, 0, 0, bCanvas.width, bCanvas.height);
+                  const blob = await new Promise<Blob | null>((res) => bCanvas.toBlob(res, 'image/jpeg', 0.85));
+                  if (blob && html5QrFallbackRef.current) {
+                    const frameFile = new File([blob], 'frame.jpg', { type: 'image/jpeg' });
+                    rawDecoded = String(await html5QrFallbackRef.current.scanFile(frameFile, false) || '').trim();
+                  }
+                }
+              }
+
+              if (rawDecoded && mountedRef.current) {
+                const { student } = matchStudentByScanCode(studentsRef.current, rawDecoded);
+                if (student) {
+                  const nowMsTick = Date.now();
+                  if (
+                    lastCameraBarcodeRef.current.code.toLowerCase() !== rawDecoded.toLowerCase() ||
+                    nowMsTick - lastCameraBarcodeRef.current.at >= 2500
+                  ) {
+                    lastCameraBarcodeRef.current = { code: rawDecoded, at: nowMsTick };
+                    await handleScanCardRef.current(rawDecoded, true);
+                  }
+                }
+              }
+            } catch {
+              // No barcode detected in frame — expected during idle frames
+            } finally {
+              isBarcodeDetectingRef.current = false;
+            }
+          };
+
+          void detectCameraBarcode();
+        }
       }
 
       animFrameRef.current = requestAnimationFrame(runFrame);
@@ -493,7 +602,7 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
 
   // Enqueue student attendance into 3-second batch (no photos stored) + TTS
   const submitStudentAttendance = useCallback(
-    async (matchedStudent: Student, code: string, method: 'FACE_SCAN' | 'BARCODE_SCAN') => {
+    async (matchedStudent: Student, code: string, method: 'FACE_SCAN' | 'RFID_SCAN' | 'BARCODE_SCAN') => {
       if (!activeStudentSession) {
         if (soundEnabled) {
           playErrorBeep();
@@ -603,9 +712,47 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
     [activeStudentSession, nextStudentSession, wibNowHhMm, sessionTodayAttendance, soundEnabled, notifyFaceDatabaseChanged]
   );
 
-  // Process Card/RFID/Barcode Scan with strict biometric verification & deduplication
+  // Automatic Zero-Click Face Attendance: submits automatically after 2 consecutive recognized frames (~240ms)
+  useEffect(() => {
+    if (!isCameraActive || detectedStudentsInFrame.length === 0) {
+      faceStableFramesRef.current.clear();
+      return;
+    }
+
+    const visibleIds = new Set(detectedStudentsInFrame.map((d) => d.student.id));
+    for (const key of Array.from(faceStableFramesRef.current.keys())) {
+      if (!visibleIds.has(key)) {
+        faceStableFramesRef.current.delete(key);
+      }
+    }
+
+    if (!activeStudentSession) return;
+
+    const nowMsTick = Date.now();
+    for (const { student } of detectedStudentsInFrame) {
+      const nextFrames = (faceStableFramesRef.current.get(student.id) || 0) + 1;
+      faceStableFramesRef.current.set(student.id, nextFrames);
+
+      if (nextFrames < 2) continue;
+
+      const alreadyRecorded = sessionTodayAttendance.some((a) => a.studentId === student.id);
+      if (alreadyRecorded) continue;
+
+      const lastAttempt = autoFaceAttemptRef.current.get(student.id) || 0;
+      if (nowMsTick - lastAttempt < 12000) continue;
+
+      autoFaceAttemptRef.current.set(student.id, nowMsTick);
+      void submitStudentAttendance(
+        student,
+        student.barcodeCard || student.nisn || student.nis,
+        'FACE_SCAN'
+      );
+    }
+  }, [isCameraActive, detectedStudentsInFrame, activeStudentSession, sessionTodayAttendance, submitStudentAttendance]);
+
+  // Process Card / RFID / NISN / NIS / Barcode Scan automatically with deduplication
   const handleScanCard = useCallback(
-    async (scannedCode: string) => {
+    async (scannedCode: string, fromCamera: boolean = false) => {
       const code = scannedCode.trim();
       if (!code) return;
 
@@ -624,78 +771,34 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
       }
       setManualCardInput('');
 
-      playScanClick();
-
-      const matchedStudent = students.find(
-        (s) =>
-          s.isActive &&
-          (s.barcodeCard.toLowerCase() === code.toLowerCase() || s.nis.toLowerCase() === code.toLowerCase())
-      );
+      const { student: matchedStudent, matchedBy } = matchStudentByScanCode(students, code);
 
       if (!matchedStudent) {
+        // In passive camera scan mode, ignore unrelated QR URLs (e.g. back of student card website QR)
+        if (fromCamera) return;
+        playScanClick();
         if (soundEnabled) {
           playErrorBeep();
-          speakIndonesian('Kartu atau nomor induk tidak dikenali');
+          speakIndonesian('Kartu, NISN, atau NIS tidak dikenali');
         }
         setStatusFeedback({
           type: 'error',
-          title: 'Kartu Tidak Dikenali',
-          message: `Kode "${code}" tidak terdaftar pada siswa aktif manapun.`,
+          title: 'Data Tidak Dikenali',
+          message: `Kode "${code}" tidak cocok dengan NISN, NIS, ataupun kode RFID siswa aktif manapun.`,
         });
         return;
       }
 
-      // Strict face verification against FaceTemplates database
-      const studentHasTemplate = studentFaceTemplates.some((t) => t.personId === matchedStudent.id);
-      if (studentHasTemplate) {
-        if (!isCameraActive) {
-          if (soundEnabled) {
-            playErrorBeep();
-            speakIndonesian('Kamera wajib aktif untuk mencocokkan wajah siswa');
-          }
-          setStatusFeedback({
-            type: 'error',
-            title: 'Kamera Wajib Aktif',
-            message: `Wajah ${matchedStudent.name} terdaftar di database biometrik. Aktifkan kamera untuk mencocokkan wajah.`,
-          });
-          return;
-        }
-
-        const studentFacePresent = detectedStudentsInFrame.some((d) => d.student.id === matchedStudent.id);
-        if (!studentFacePresent) {
-          if (soundEnabled) {
-            playErrorBeep();
-            speakIndonesian(
-              hasFaceInFrame
-                ? `Wajah tidak cocok dengan data ${matchedStudent.name}`
-                : `Wajah ${matchedStudent.name} belum terlihat di depan kamera`
-            );
-          }
-          setStatusFeedback({
-            type: 'error',
-            title: 'Wajah Tidak Cocok dengan Database',
-            message: hasFaceInFrame
-              ? `Wajah di kamera tidak cocok dengan data wajah milik ${matchedStudent.name}. Presensi ditolak.`
-              : `Wajah ${matchedStudent.name} belum terdeteksi di depan kamera. Hadapkan wajah ke kamera lalu scan ulang.`,
-          });
-          return;
-        }
-      }
-
-      await submitStudentAttendance(matchedStudent, code, studentHasTemplate ? 'FACE_SCAN' : 'BARCODE_SCAN');
+      playScanClick();
+      const method: 'RFID_SCAN' | 'BARCODE_SCAN' = matchedBy === 'RFID' ? 'RFID_SCAN' : 'BARCODE_SCAN';
+      await submitStudentAttendance(matchedStudent, code, method);
     },
-    [
-      students,
-      studentFaceTemplates,
-      isCameraActive,
-      detectedStudentsInFrame,
-      hasFaceInFrame,
-      soundEnabled,
-      submitStudentAttendance,
-    ]
+    [students, soundEnabled, submitStudentAttendance]
   );
 
-  // Automatic submit when typing/scanning/pasting into the Scan/RFID input box
+  handleScanCardRef.current = handleScanCard;
+
+  // Automatic submit when typing/scanning/pasting NISN, NIS, or Kode RFID into the Scan/RFID box
   const handleScannerInputChange = (val: string) => {
     setManualCardInput(val);
     if (manualDebounceRef.current) {
@@ -706,30 +809,31 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
     const trimmed = val.trim();
     if (!trimmed) return;
 
-    const clean = trimmed.toLowerCase();
-    const directMatch = students.some(
-      (s) => s.isActive && (s.barcodeCard.toLowerCase() === clean || s.nis.toLowerCase() === clean)
-    );
-    if (directMatch) {
+    const { student, hasLongerPrefixCandidate } = matchStudentByScanCode(students, trimmed);
+    if (student && !hasLongerPrefixCandidate) {
       void handleScanCard(trimmed);
       return;
     }
 
-    if (trimmed.length >= 5) {
+    if (student && hasLongerPrefixCandidate) {
       manualDebounceRef.current = setTimeout(() => {
         void handleScanCard(trimmed);
-      }, 450);
+      }, 200);
+      return;
+    }
+
+    if (trimmed.length >= 4) {
+      manualDebounceRef.current = setTimeout(() => {
+        void handleScanCard(trimmed);
+      }, 550);
     }
   };
 
   useHardwareBarcodeScanner(handleScanCard, !showManualModal && !showToiletModal, {
-    matchDirectly: (candidate: string) => {
-      const clean = candidate.trim().toLowerCase();
-      return students.some(
-        (s) => s.isActive && (s.barcodeCard.toLowerCase() === clean || s.nis.toLowerCase() === clean)
-      );
-    },
-    autoSubmitDelayMs: 80,
+    matchDirectly: (candidate: string) => Boolean(matchStudentByScanCode(students, candidate).student),
+    shouldDeferImmediateMatch: (candidate: string) =>
+      matchStudentByScanCode(students, candidate).hasLongerPrefixCandidate,
+    autoSubmitDelayMs: 90,
   });
 
   const handleConfirmToiletReturn = useCallback(
@@ -861,7 +965,7 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
               </div>
             </div>
           )}
-          {/* 1. Kotak Scan Kartu / RFID berada di ATAS Kamera Scan Siswa */}
+          {/* 1. Kotak Scan Kartu / RFID / NISN / NIS berada di ATAS Kamera Scan Siswa */}
           <div
             onClick={() => scanInputRef.current?.focus()}
             className="p-5 sm:p-6 rounded-3xl bg-gradient-to-r from-blue-600 to-indigo-700 text-white shadow-lg relative overflow-hidden cursor-text"
@@ -869,13 +973,13 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
             <div className="relative z-10 flex items-center justify-between gap-4">
               <div className="space-y-1">
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-white/20 text-[11px] font-semibold uppercase tracking-wider">
-                  <span>Kirim Otomatis • Batch 3 Detik • Suara TTS {soundEnabled ? 'Aktif' : 'Mati'}</span>
+                  <span>Otomatis Tanpa Klik • Batch 3 Detik • Suara TTS {soundEnabled ? 'Aktif' : 'Mati'}</span>
                 </span>
                 <h2 className="text-lg sm:text-2xl font-black tracking-tight">
-                  Kotak Scan Kartu / RFID Siswa
+                  Scan Otomatis (NISN / NIS / Kode RFID / Wajah)
                 </h2>
                 <p className="text-xs sm:text-sm text-blue-100">
-                  Tempel kartu RFID atau ketik NIS — data presensi terkirim otomatis tanpa menekan Enter.
+                  Tempel kartu RFID, arahkan barcode kartu atau wajah ke kamera, maupun ketik NISN / NIS / Kode RFID — semua tercatat otomatis tanpa klik.
                 </p>
               </div>
               <div className="w-14 h-14 rounded-2xl bg-white/10 backdrop-blur-md flex items-center justify-center flex-shrink-0">
@@ -888,6 +992,7 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
                 ref={scanInputRef}
                 id="scanner-trap-input"
                 type="text"
+                autoFocus={typeof window !== 'undefined' && Boolean(window.matchMedia?.('(pointer: fine)')?.matches)}
                 value={manualCardInput}
                 onChange={(e) => handleScannerInputChange(e.target.value)}
                 onKeyDown={(e) => {
@@ -896,10 +1001,11 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
                     void handleScanCard(manualCardInput);
                   }
                 }}
-                placeholder="Tempelkan kartu RFID / Scan Barcode / Ketik NIS siswa (otomatis terkirim)..."
-                className="w-full px-4 py-3 text-sm sm:text-base font-semibold rounded-2xl bg-white/15 border border-white/30 text-white placeholder-blue-100 focus:outline-none focus:ring-2 focus:ring-white"
+                placeholder="Tempel kartu RFID / Scan Barcode / Ketik NISN, NIS, atau Kode RFID (otomatis terkirim)..."
+                className="w-full px-4 py-3 text-sm sm:text-base font-semibold rounded-2xl bg-white/15 border border-white/30 text-white placeholder-blue-100 focus:outline-none focus:ring-2 focus:ring-white font-mono"
               />
             </div>
+            <div id="kiosk-barcode-decoder-slot" className="sr-only" aria-hidden="true" />
           </div>
 
           {statusFeedback && (
@@ -1058,7 +1164,7 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
               </div>
             )}
 
-            {/* Live Recognized Face Name Banner + Quick Check-in */}
+            {/* Live Recognized Face Name Banner (Auto-Submit Without Click) */}
             {isCameraActive && detectedStudentsInFrame.length > 0 && (
               <div className="absolute bottom-3 sm:bottom-4 left-3 sm:left-4 right-3 sm:right-4 flex flex-col gap-2 pointer-events-auto">
                 {detectedStudentsInFrame.map(({ student }) => {
@@ -1079,41 +1185,33 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
                         </div>
                         <div>
                           <div className="text-[10px] uppercase tracking-wider font-bold text-emerald-100">
-                            Wajah Cocok Dengan Database
+                            Wajah Cocok Dengan Database (Otomatis)
                           </div>
                           <div className="text-sm sm:text-base font-black leading-tight">
                             {student.name}
                           </div>
-                          <div className="text-[11px] text-white/85">
+                          <div className="text-[11px] text-white/85 font-mono">
                             {clsName ? `${clsName} • ` : ''}NIS: {student.nis}
+                            {student.nisn ? ` • NISN: ${student.nisn}` : ''}
                           </div>
                         </div>
                       </div>
 
-                      <button
-                        type="button"
-                        disabled={!activeStudentSession}
-                        onClick={() =>
-                          void submitStudentAttendance(
-                            student,
-                            student.barcodeCard || student.nis,
-                            'FACE_SCAN'
-                          )
-                        }
-                        className={`px-4 py-2 rounded-xl text-xs font-bold transition shadow ${
+                      <div
+                        className={`px-4 py-2 rounded-xl text-xs font-bold shadow ${
                           !activeStudentSession
-                            ? 'bg-slate-700 text-slate-300 cursor-not-allowed'
+                            ? 'bg-slate-700 text-slate-300'
                             : alreadyDone
-                              ? 'bg-slate-700 text-slate-200 cursor-default'
-                              : 'bg-white text-emerald-700 hover:bg-emerald-50 cursor-pointer'
+                              ? 'bg-slate-700 text-slate-200'
+                              : 'bg-white text-emerald-700'
                         }`}
                       >
                         {!activeStudentSession
                           ? 'Di Luar Jam Sesi'
                           : alreadyDone
                             ? `Sudah Presensi (${alreadyDone.timeIn})`
-                            : 'Catat Presensi'}
-                      </button>
+                            : 'Memproses Otomatis...'}
+                      </div>
                     </div>
                   );
                 })}
@@ -1645,6 +1743,7 @@ const ToiletPermitModal: React.FC<{
             s.isActive &&
             (s.name.toLowerCase().includes(trimmedQuery.toLowerCase()) ||
               s.nis.toLowerCase().includes(trimmedQuery.toLowerCase()) ||
+              (s.nisn || '').toLowerCase().includes(trimmedQuery.toLowerCase()) ||
               s.barcodeCard.toLowerCase().includes(trimmedQuery.toLowerCase()))
         )
         .slice(0, 10);
