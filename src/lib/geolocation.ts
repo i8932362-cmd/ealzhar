@@ -1,7 +1,8 @@
 import { SchoolLocation } from '../types/index.ts';
 
 export const EARTH_RADIUS_METERS = 6371e3; // 6.371.000 meter
-export const MAX_ACCEPTABLE_GPS_ACCURACY_METERS = 100;
+export const MAX_ACCEPTABLE_GPS_ACCURACY_METERS = 500;
+export const MAX_ADMIN_PIN_ACCURACY_METERS = 100;
 export const MAX_GPS_AGE_MS = 5 * 60 * 1000; // 5 menit
 export const GPS_INACCURATE_MESSAGE =
   'Lokasi GPS belum akurat, silakan coba kembali di dekat area terbuka.';
@@ -23,6 +24,8 @@ export interface GeofenceEvaluation {
   distanceMeters: number | null;
   accuracyMeters: number | null;
   allowedRadiusMeters: number | null;
+  toleranceMeters: number | null;
+  effectiveRadiusMeters: number | null;
   userCoords: { lat: number; lng: number } | null;
   officeCoords: { lat: number; lng: number } | null;
   message: string;
@@ -35,10 +38,16 @@ export function parseCoordinate(raw: unknown): number | null {
   if (typeof raw === 'string') {
     const cleaned = raw.trim().replace(',', '.');
     if (!cleaned) return null;
-    const num = Number(cleaned);
+    const num = parseFloat(cleaned);
     return Number.isFinite(num) ? num : null;
   }
   return null;
+}
+
+export function parseRadiusMeters(raw: unknown, fallback: number = 150): number {
+  const cleaned = typeof raw === 'number' ? raw : parseFloat(String(raw ?? '').trim().replace(',', '.'));
+  if (!Number.isFinite(cleaned) || cleaned <= 0) return fallback;
+  return Math.round(cleaned);
 }
 
 export function isValidLatLng(lat: number | null | undefined, lng: number | null | undefined): boolean {
@@ -209,9 +218,10 @@ export function acquireAccurateLocation(options: AcquireLocationOptions = {}): P
 
     const onPosition = (pos: GeolocationPosition) => {
       if (settled) return;
-      const lat = pos.coords.latitude;
-      const lng = pos.coords.longitude;
-      const accuracy = Number.isFinite(pos.coords.accuracy) ? pos.coords.accuracy : 9999;
+      const lat = parseFloat(String(pos.coords.latitude));
+      const lng = parseFloat(String(pos.coords.longitude));
+      const parsedAcc = parseFloat(String(pos.coords.accuracy));
+      const accuracy = Number.isFinite(parsedAcc) ? parsedAcc : 9999;
       const ts = pos.timestamp || Date.now();
 
       if (!isValidLatLng(lat, lng)) return;
@@ -277,7 +287,10 @@ export function acquireAccurateLocation(options: AcquireLocationOptions = {}): P
       navigator.geolocation.getCurrentPosition(
         (pos) => {
           if (settled) return;
-          if (!isValidLatLng(pos.coords.latitude, pos.coords.longitude)) {
+          const fbLat = parseFloat(String(pos.coords.latitude));
+          const fbLng = parseFloat(String(pos.coords.longitude));
+          const fbAcc = parseFloat(String(pos.coords.accuracy));
+          if (!isValidLatLng(fbLat, fbLng)) {
             settled = true;
             cleanup();
             reject(new Error('Koordinat GPS tidak valid. Silakan coba kembali di dekat area terbuka.'));
@@ -286,9 +299,9 @@ export function acquireAccurateLocation(options: AcquireLocationOptions = {}): P
           settled = true;
           cleanup();
           resolve({
-            lat: pos.coords.latitude,
-            lng: pos.coords.longitude,
-            accuracy: Number.isFinite(pos.coords.accuracy) ? pos.coords.accuracy : 9999,
+            lat: fbLat,
+            lng: fbLng,
+            accuracy: Number.isFinite(fbAcc) ? fbAcc : 9999,
             timestamp: pos.timestamp || Date.now(),
             sampleCount: 1,
           });
@@ -325,13 +338,17 @@ export function evaluateGeofence(
   });
 
   if (activeLocs.length === 0) {
+    const rawAcc = reading ? parseFloat(String(reading.accuracy)) : NaN;
+    const accuracyMeters = Number.isFinite(rawAcc) ? Math.max(0, Math.round(rawAcc)) : null;
     return {
       status: 'VALID',
       isValid: true,
       nearestLocation: null,
       distanceMeters: null,
-      accuracyMeters: reading && Number.isFinite(reading.accuracy) ? Math.round(reading.accuracy) : null,
+      accuracyMeters,
       allowedRadiusMeters: null,
+      toleranceMeters: accuracyMeters,
+      effectiveRadiusMeters: null,
       userCoords: reading && isValidLatLng(reading.lat, reading.lng) ? { lat: reading.lat, lng: reading.lng } : null,
       officeCoords: null,
       message: 'Belum ada titik geofence aktif yang diatur Admin.',
@@ -342,18 +359,24 @@ export function evaluateGeofence(
     const firstLoc = activeLocs[0];
     const firstLat = parseCoordinate(firstLoc.latitude)!;
     const firstLng = parseCoordinate(firstLoc.longitude)!;
+    const allowedRadiusMeters = parseRadiusMeters(firstLoc.radiusMeters, 150);
     return {
       status: 'TIDAK AKURAT',
       isValid: false,
       nearestLocation: firstLoc,
       distanceMeters: null,
       accuracyMeters: null,
-      allowedRadiusMeters: Math.round(Number(firstLoc.radiusMeters || 150)),
+      allowedRadiusMeters,
+      toleranceMeters: null,
+      effectiveRadiusMeters: allowedRadiusMeters,
       userCoords: null,
       officeCoords: { lat: firstLat, lng: firstLng },
       message: GPS_INACCURATE_MESSAGE,
     };
   }
+
+  const userLat = parseCoordinate(reading.lat)!;
+  const userLng = parseCoordinate(reading.lng)!;
 
   let bestLoc: SchoolLocation = activeLocs[0];
   let bestLat = parseCoordinate(bestLoc.latitude)!;
@@ -363,7 +386,7 @@ export function evaluateGeofence(
   for (const loc of activeLocs) {
     const locLat = parseCoordinate(loc.latitude)!;
     const locLng = parseCoordinate(loc.longitude)!;
-    const dist = calculateHaversineDistanceExactMeters(reading.lat, reading.lng, locLat, locLng);
+    const dist = calculateHaversineDistanceExactMeters(userLat, userLng, locLat, locLng);
     if (dist < minDistance) {
       minDistance = dist;
       bestLoc = loc;
@@ -373,9 +396,12 @@ export function evaluateGeofence(
   }
 
   const distanceMeters = Math.round(minDistance);
-  const accuracyMeters = Number.isFinite(reading.accuracy) ? Math.round(reading.accuracy) : 9999;
-  const allowedRadiusMeters = Math.round(Number(bestLoc.radiusMeters || 150));
-  const userCoords = { lat: reading.lat, lng: reading.lng };
+  const rawAcc = parseFloat(String(reading.accuracy));
+  const accuracyMeters = Number.isFinite(rawAcc) && rawAcc > 0 ? Math.round(rawAcc) : 9999;
+  const allowedRadiusMeters = parseRadiusMeters(bestLoc.radiusMeters, 150);
+  const toleranceMeters = Number.isFinite(rawAcc) && rawAcc > 0 ? Math.round(rawAcc) : 0;
+  const effectiveRadiusMeters = allowedRadiusMeters + toleranceMeters;
+  const userCoords = { lat: userLat, lng: userLng };
   const officeCoords = { lat: bestLat, lng: bestLng };
 
   // 1. Cek kedaluwarsa pembacaan (tidak boleh pakai koordinat lama)
@@ -388,22 +414,17 @@ export function evaluateGeofence(
       distanceMeters,
       accuracyMeters,
       allowedRadiusMeters,
+      toleranceMeters,
+      effectiveRadiusMeters,
       userCoords,
       officeCoords,
       message: 'Data lokasi GPS sudah lama. Silakan tekan Perbarui Lokasi di dekat area terbuka.',
     };
   }
 
-  // 2. Validasi kualitas akurasi GPS:
-  // Jika akurasi > batas wajar (100m), ATAU jarak melewati radius tetapi error bar GPS (accuracy)
-  // tumpang tindih dengan batas radius kantor, jangan langsung memvonis DI LUAR AREA.
-  const isAccuracyTooPoor = !Number.isFinite(reading.accuracy) || reading.accuracy <= 0 || accuracyMeters > maxAcceptableAccuracyMeters;
-  const isBoundaryAmbiguous =
-    distanceMeters > allowedRadiusMeters &&
-    accuracyMeters > 40 &&
-    distanceMeters - accuracyMeters <= allowedRadiusMeters;
-
-  if (isAccuracyTooPoor || isBoundaryAmbiguous) {
+  // 2. Validasi kualitas akurasi GPS ekstrem (mis. IP-based > 500m atau error akurasi <= 0)
+  const isAccuracyInvalid = !Number.isFinite(rawAcc) || rawAcc <= 0 || accuracyMeters > maxAcceptableAccuracyMeters;
+  if (isAccuracyInvalid) {
     return {
       status: 'TIDAK AKURAT',
       isValid: false,
@@ -411,14 +432,16 @@ export function evaluateGeofence(
       distanceMeters,
       accuracyMeters,
       allowedRadiusMeters,
+      toleranceMeters,
+      effectiveRadiusMeters,
       userCoords,
       officeCoords,
-      message: GPS_INACCURATE_MESSAGE,
+      message: `Lokasi GPS belum akurat (±${accuracyMeters}m), silakan coba kembali di dekat area terbuka.`,
     };
   }
 
-  // 3. Bandingkan jarak aktual Haversine terhadap radius maksimal Admin
-  if (distanceMeters <= allowedRadiusMeters) {
+  // 3. Bandingkan jarak aktual Haversine terhadap radius maksimal Admin + toleransi sebesar akurasi GPS
+  if (distanceMeters <= effectiveRadiusMeters) {
     return {
       status: 'VALID',
       isValid: true,
@@ -426,9 +449,14 @@ export function evaluateGeofence(
       distanceMeters,
       accuracyMeters,
       allowedRadiusMeters,
+      toleranceMeters,
+      effectiveRadiusMeters,
       userCoords,
       officeCoords,
-      message: `Lokasi VALID di dalam area ${bestLoc.name}.`,
+      message:
+        distanceMeters <= allowedRadiusMeters
+          ? `Lokasi VALID di dalam area ${bestLoc.name} (jarak ${distanceMeters}m ≤ radius ${allowedRadiusMeters}m).`
+          : `Lokasi VALID dengan toleransi akurasi GPS (jarak ${distanceMeters}m ≤ radius ${allowedRadiusMeters}m + toleransi akurasi ${toleranceMeters}m = ${effectiveRadiusMeters}m).`,
     };
   }
 
@@ -439,8 +467,10 @@ export function evaluateGeofence(
     distanceMeters,
     accuracyMeters,
     allowedRadiusMeters,
+    toleranceMeters,
+    effectiveRadiusMeters,
     userCoords,
     officeCoords,
-    message: `Di luar area presensi: jarak ${distanceMeters}m dari ${bestLoc.name} (maksimal ${allowedRadiusMeters}m).`,
+    message: `Di luar area presensi: jarak ${distanceMeters}m dari ${bestLoc.name} (batas maksimal ${allowedRadiusMeters}m + toleransi akurasi ${toleranceMeters}m = ${effectiveRadiusMeters}m).`,
   };
 }

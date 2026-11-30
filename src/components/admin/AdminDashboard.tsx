@@ -78,7 +78,7 @@ import {
   acquireAccurateLocation,
   isValidLatLng,
   parseCoordinate,
-  MAX_ACCEPTABLE_GPS_ACCURACY_METERS,
+  MAX_ADMIN_PIN_ACCURACY_METERS,
 } from '../../lib/geolocation.ts';
 
 function normalizeEducationLevel(raw?: string): EducationLevel | '' {
@@ -3589,7 +3589,7 @@ const LocationsSection: React.FC<{
       setGpsAcquireInfo({
         accuracy: accRounded,
         sampleCount: reading.sampleCount,
-        isAccurate: accRounded <= MAX_ACCEPTABLE_GPS_ACCURACY_METERS,
+        isAccurate: accRounded <= MAX_ADMIN_PIN_ACCURACY_METERS,
       });
     } catch (err: any) {
       if (controller.signal.aborted || err?.message === 'Permintaan lokasi dibatalkan.') return;
@@ -3610,7 +3610,7 @@ const LocationsSection: React.FC<{
 
     const parsedLat = parseCoordinate(latitude);
     const parsedLng = parseCoordinate(longitude);
-    const parsedRadius = Number(radiusMeters);
+    const parsedRadius = parseFloat(String(radiusMeters).trim().replace(',', '.'));
 
     if (parsedLat === null || parsedLng === null || !isValidLatLng(parsedLat, parsedLng)) {
       setModalError('Koordinat tidak valid. Latitude harus -90 s/d 90 dan Longitude -180 s/d 180 (tidak boleh 0,0).');

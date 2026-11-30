@@ -471,7 +471,7 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
             playErrorBeep();
             setFeedback({
               type: 'error',
-              message: GPS_INACCURATE_MESSAGE,
+              message: latestEval.message || GPS_INACCURATE_MESSAGE,
             });
             return;
           }
@@ -1081,22 +1081,24 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
                   </span>
                 </div>
 
-                {geofenceEval.status !== 'VALID' && (
+                {geofenceEval.message && (
                   <div
                     className={`p-3 rounded-xl border font-semibold ${
-                      geofenceEval.status === 'TIDAK AKURAT'
-                        ? 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/50 dark:text-amber-200 dark:border-amber-800'
-                        : 'bg-rose-50 text-rose-800 border-rose-200 dark:bg-rose-950/50 dark:text-rose-200 dark:border-rose-800'
+                      geofenceEval.status === 'VALID'
+                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-200 dark:border-emerald-800'
+                        : geofenceEval.status === 'TIDAK AKURAT'
+                          ? 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/50 dark:text-amber-200 dark:border-amber-800'
+                          : 'bg-rose-50 text-rose-800 border-rose-200 dark:bg-rose-950/50 dark:text-rose-200 dark:border-rose-800'
                     }`}
                   >
                     {geofenceEval.message}
                   </div>
                 )}
 
-                {/* 3 Metrik Terpisah: Jarak Aktual, Akurasi GPS, Radius Diizinkan */}
-                <div className="grid grid-cols-3 gap-2">
+                {/* 4 Metrik: Jarak Haversine, Akurasi GPS, Radius Admin, Toleransi Efektif */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                   <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
-                    <div className="text-[10px] text-slate-500 uppercase font-semibold">Jarak ke Kantor</div>
+                    <div className="text-[10px] text-slate-500 uppercase font-semibold">Jarak Haversine</div>
                     <div className="font-mono font-black text-sm text-slate-900 dark:text-white mt-0.5">
                       {geofenceEval.distanceMeters !== null ? `${geofenceEval.distanceMeters} m` : '-'}
                     </div>
@@ -1105,7 +1107,7 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
                     <div className="text-[10px] text-slate-500 uppercase font-semibold">Akurasi GPS</div>
                     <div
                       className={`font-mono font-black text-sm mt-0.5 ${
-                        geofenceEval.accuracyMeters !== null && geofenceEval.accuracyMeters > 100
+                        geofenceEval.accuracyMeters !== null && geofenceEval.accuracyMeters > 500
                           ? 'text-amber-600 dark:text-amber-400'
                           : 'text-slate-900 dark:text-white'
                       }`}
@@ -1114,29 +1116,61 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
                     </div>
                   </div>
                   <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
-                    <div className="text-[10px] text-slate-500 uppercase font-semibold">Radius Diizinkan</div>
+                    <div className="text-[10px] text-slate-500 uppercase font-semibold">Radius Kantor</div>
                     <div className="font-mono font-black text-sm text-slate-900 dark:text-white mt-0.5">
                       {geofenceEval.allowedRadiusMeters !== null ? `${geofenceEval.allowedRadiusMeters} m` : 'Bebas'}
                     </div>
                   </div>
-                </div>
-
-                {/* Koordinat Diagnostik: Pengguna & Kantor */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 text-[11px]">
                   <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
-                    <div className="text-slate-500 font-semibold">Koordinat GPS Anda ({gpsReading?.sampleCount || 1} sampel)</div>
-                    <div className="font-mono font-bold text-slate-800 dark:text-slate-200 mt-0.5 select-all">
-                      {geofenceEval.userCoords
-                        ? `${geofenceEval.userCoords.lat.toFixed(6)}, ${geofenceEval.userCoords.lng.toFixed(6)}`
-                        : '-'}
+                    <div className="text-[10px] text-slate-500 uppercase font-semibold">Batas + Toleransi</div>
+                    <div className="font-mono font-black text-sm text-blue-700 dark:text-blue-300 mt-0.5">
+                      {geofenceEval.effectiveRadiusMeters !== null ? `${geofenceEval.effectiveRadiusMeters} m` : 'Bebas'}
                     </div>
                   </div>
-                  <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
-                    <div className="text-slate-500 font-semibold">Koordinat Titik Kantor</div>
-                    <div className="font-mono font-bold text-slate-800 dark:text-slate-200 mt-0.5 select-all">
-                      {geofenceEval.officeCoords
-                        ? `${geofenceEval.officeCoords.lat.toFixed(6)}, ${geofenceEval.officeCoords.lng.toFixed(6)}`
-                        : '-'}
+                </div>
+
+                {/* Panel Debug Validasi Lokasi Lengkap */}
+                <div className="p-3 rounded-xl bg-slate-900 text-slate-100 dark:bg-slate-950 border border-slate-700/80 font-mono text-[11px] space-y-1.5">
+                  <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-slate-400 font-bold border-b border-slate-800 pb-1">
+                    <span>Debug Validasi Lokasi GPS</span>
+                    <span>{gpsReading?.sampleCount || 1} sampel • Haversine (m)</span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1">
+                    <div>
+                      <span className="text-slate-400">Lokasi Pengguna: </span>
+                      <span className="text-emerald-300 select-all">
+                        {geofenceEval.userCoords
+                          ? `${geofenceEval.userCoords.lat.toFixed(6)}, ${geofenceEval.userCoords.lng.toFixed(6)}`
+                          : '-'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-400">Lokasi Kantor: </span>
+                      <span className="text-sky-300 select-all">
+                        {geofenceEval.officeCoords
+                          ? `${geofenceEval.officeCoords.lat.toFixed(6)}, ${geofenceEval.officeCoords.lng.toFixed(6)}`
+                          : '-'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-400">Akurasi GPS: </span>
+                      <span className="text-white font-bold">
+                        {geofenceEval.accuracyMeters !== null ? `±${geofenceEval.accuracyMeters} meter` : '-'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-400">Jarak Hitung: </span>
+                      <span className="text-white font-bold">
+                        {geofenceEval.distanceMeters !== null ? `${geofenceEval.distanceMeters} meter` : '-'}
+                      </span>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <span className="text-slate-400">Radius &amp; Toleransi: </span>
+                      <span className="text-amber-300 font-bold">
+                        {geofenceEval.allowedRadiusMeters !== null
+                          ? `Radius ${geofenceEval.allowedRadiusMeters}m + Toleransi Akurasi ${geofenceEval.toleranceMeters ?? 0}m = ${geofenceEval.effectiveRadiusMeters}m`
+                          : 'Belum ada radius geofence aktif'}
+                      </span>
                     </div>
                   </div>
                 </div>

@@ -3195,7 +3195,7 @@ function parseGeoNumber_(raw) {
   if (typeof raw === 'number') return isFinite(raw) ? raw : NaN;
   var str = String(raw).trim().replace(',', '.');
   if (!str) return NaN;
-  var num = Number(str);
+  var num = parseFloat(str);
   return isFinite(num) ? num : NaN;
 }
 
@@ -3208,7 +3208,7 @@ function isValidGeoLatLng_(lat, lng) {
 }
 
 function validateTeacherGeofence_(ss, payload) {
-  var MAX_GPS_ACCURACY_METERS = 100;
+  var MAX_GPS_ACCURACY_METERS = 500;
   var MAX_GPS_AGE_MS = 10 * 60 * 1000;
   var locations = readActiveRows_(ss, 'Locations').filter(function (l) {
     var active = l.isActive === true || String(l.isActive).toLowerCase() === 'true' || l.isActive === '';
@@ -3232,6 +3232,8 @@ function validateTeacherGeofence_(ss, payload) {
       distanceMeters: '',
       accuracyMeters: !isNaN(acc) ? Math.round(acc) : '',
       allowedRadiusMeters: null,
+      toleranceMeters: !isNaN(acc) ? Math.max(0, Math.round(acc)) : 0,
+      effectiveRadiusMeters: null,
       locationName: ''
     };
   }
@@ -3243,6 +3245,8 @@ function validateTeacherGeofence_(ss, payload) {
       distanceMeters: null,
       accuracyMeters: !isNaN(acc) ? Math.round(acc) : null,
       allowedRadiusMeters: null,
+      toleranceMeters: 0,
+      effectiveRadiusMeters: null,
       locationName: locations[0].name || '',
       error: 'Lokasi GPS belum akurat atau belum terbaca. Silakan tekan PERBARUI LOKASI di dekat area terbuka.'
     };
@@ -3255,6 +3259,8 @@ function validateTeacherGeofence_(ss, payload) {
       distanceMeters: null,
       accuracyMeters: !isNaN(acc) ? Math.round(acc) : null,
       allowedRadiusMeters: null,
+      toleranceMeters: 0,
+      effectiveRadiusMeters: null,
       locationName: locations[0].name || '',
       error: 'Data lokasi GPS sudah kedaluwarsa. Silakan tekan PERBARUI LOKASI di dekat area terbuka.'
     };
@@ -3277,41 +3283,42 @@ function validateTeacherGeofence_(ss, payload) {
   }
 
   var distanceMeters = Math.round(minD);
-  var allowedRadiusMeters = Math.round(parseGeoNumber_(bestLoc.radiusMeters) || 150);
-  var accRounded = !isNaN(acc) ? Math.round(acc) : null;
+  var rawRad = parseGeoNumber_(bestLoc.radiusMeters);
+  var allowedRadiusMeters = (!isNaN(rawRad) && rawRad > 0) ? Math.round(rawRad) : 150;
+  var accRounded = (!isNaN(acc) && acc > 0) ? Math.round(acc) : null;
+  var toleranceMeters = accRounded !== null ? Math.max(0, accRounded) : 0;
+  var effectiveRadiusMeters = allowedRadiusMeters + toleranceMeters;
 
-  var isAccuracyTooPoor = isNaN(acc) || acc <= 0 || accRounded > MAX_GPS_ACCURACY_METERS;
-  var isBoundaryAmbiguous =
-    accRounded !== null &&
-    distanceMeters > allowedRadiusMeters &&
-    accRounded > 40 &&
-    (distanceMeters - accRounded) <= allowedRadiusMeters;
-
-  if (isAccuracyTooPoor || isBoundaryAmbiguous) {
+  var isAccuracyTooPoor = accRounded === null || accRounded <= 0 || accRounded > MAX_GPS_ACCURACY_METERS;
+  if (isAccuracyTooPoor) {
     return {
       valid: false,
       gpsStatus: 'TIDAK AKURAT',
       distanceMeters: distanceMeters,
       accuracyMeters: accRounded,
       allowedRadiusMeters: allowedRadiusMeters,
+      toleranceMeters: toleranceMeters,
+      effectiveRadiusMeters: effectiveRadiusMeters,
       locationName: bestLoc.name || '',
       userCoords: { lat: lat, lng: lng },
       officeCoords: { lat: bestLat, lng: bestLng },
-      error: 'Lokasi GPS belum akurat, silakan coba kembali di dekat area terbuka.'
+      error: 'Lokasi GPS belum akurat (±' + (accRounded !== null ? accRounded : '?') + 'm), silakan coba kembali di dekat area terbuka.'
     };
   }
 
-  if (distanceMeters > allowedRadiusMeters) {
+  if (distanceMeters > effectiveRadiusMeters) {
     return {
       valid: false,
       gpsStatus: 'DI LUAR AREA',
       distanceMeters: distanceMeters,
       accuracyMeters: accRounded,
       allowedRadiusMeters: allowedRadiusMeters,
+      toleranceMeters: toleranceMeters,
+      effectiveRadiusMeters: effectiveRadiusMeters,
       locationName: bestLoc.name || '',
       userCoords: { lat: lat, lng: lng },
       officeCoords: { lat: bestLat, lng: bestLng },
-      error: 'Di luar radius sekolah (' + distanceMeters + 'm dari ' + bestLoc.name + ', batas ' + allowedRadiusMeters + 'm).'
+      error: 'Di luar radius sekolah (' + distanceMeters + 'm dari ' + bestLoc.name + ', batas ' + allowedRadiusMeters + 'm + toleransi akurasi ' + toleranceMeters + 'm = ' + effectiveRadiusMeters + 'm).'
     };
   }
 
@@ -3323,6 +3330,10 @@ function validateTeacherGeofence_(ss, payload) {
     distanceMeters: distanceMeters,
     accuracyMeters: accRounded,
     allowedRadiusMeters: allowedRadiusMeters,
+    toleranceMeters: toleranceMeters,
+    effectiveRadiusMeters: effectiveRadiusMeters,
+    userCoords: { lat: lat, lng: lng },
+    officeCoords: { lat: bestLat, lng: bestLng },
     locationName: bestLoc.name || ''
   };
 }
