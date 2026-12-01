@@ -19,7 +19,14 @@ import {
   Timer,
   AlertTriangle,
 } from 'lucide-react';
-import { Student, SchoolClass, ToiletPermit, FrequentToiletStudent, AttendanceSession } from '../../types/index.ts';
+import {
+  Student,
+  SchoolClass,
+  StudentAttendance,
+  ToiletPermit,
+  FrequentToiletStudent,
+  AttendanceSession,
+} from '../../types/index.ts';
 import { useSync } from '../../context/SyncContext.tsx';
 import { queueStudentScanBatch, postWithOfflineFallback, getWibTodayStr } from '../../lib/api.ts';
 import { formatWibTime24, getNextUpcomingSessionForType, sortSessions } from '../../lib/sessions.ts';
@@ -49,6 +56,7 @@ import {
   playWarningTone,
   playScanClick,
   speakIndonesian,
+  primeAudioAndTts,
 } from '../../lib/soundEffects.ts';
 
 export interface StudentKioskViewProps {
@@ -129,24 +137,60 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
     [sessions, activeStudentSession, wibNowHhMm]
   );
 
-  // Strict active-session attendance used for duplicate scan checks
+  const [optimisticTodayItems, setOptimisticTodayItems] = useState<StudentAttendance[]>([]);
+
+  // Prune optimistic entries once server todayAttendance confirms the same student+session
+  useEffect(() => {
+    if (optimisticTodayItems.length === 0) return;
+    setOptimisticTodayItems((prev) =>
+      prev.filter(
+        (opt) =>
+          !todayAttendance.some(
+            (srv) =>
+              srv.studentId === opt.studentId &&
+              String(srv.sessionId || '') === String(opt.sessionId || '')
+          )
+      )
+    );
+  }, [todayAttendance, optimisticTodayItems.length]);
+
+  const mergedTodayAttendance = useMemo(() => {
+    const out: StudentAttendance[] = [...optimisticTodayItems];
+    for (const srv of todayAttendance) {
+      const dup = out.some(
+        (opt) =>
+          opt.studentId === srv.studentId &&
+          String(opt.sessionId || '') === String(srv.sessionId || '')
+      );
+      if (!dup) out.push(srv);
+    }
+    return out;
+  }, [optimisticTodayItems, todayAttendance]);
+
+  // Clear face/card scan caches cleanly whenever the active student session changes
+  useEffect(() => {
+    faceStableFramesRef.current.clear();
+    autoFaceAttemptRef.current.clear();
+    lastSubmittedScanRef.current = { code: '', at: 0 };
+  }, [activeStudentSession?.id]);
+
+  // Strict active-session attendance used for duplicate scan checks & active session display
   const sessionTodayAttendance = useMemo(() => {
     if (!activeStudentSession) return [];
-    return todayAttendance.filter(
-      (a) => String(a.sessionId || '') === String(activeStudentSession.id)
+    return mergedTodayAttendance.filter(
+      (a) => String(a.sessionId || '').trim() === String(activeStudentSession.id)
     );
-  }, [todayAttendance, activeStudentSession]);
+  }, [mergedTodayAttendance, activeStudentSession]);
 
-  // Display list includes active session scans plus sessionless Izin/Sakit records for today
-  const displayTodayAttendance = useMemo(() => {
-    return todayAttendance.filter(
-      (a) =>
-        !a.sessionId ||
-        a.status === 'Izin' ||
-        a.status === 'Sakit' ||
-        (activeStudentSession && String(a.sessionId) === String(activeStudentSession.id))
+  // Display list shows ONLY the currently active session so sessions never mix
+  const displayTodayAttendance = sessionTodayAttendance;
+
+  // Standalone sessionless Izin/Sakit permits (kept completely separate from scan sessions)
+  const todaySessionlessPermits = useMemo(() => {
+    return mergedTodayAttendance.filter(
+      (a) => !String(a.sessionId || '').trim() && (a.status === 'Izin' || a.status === 'Sakit')
     );
-  }, [todayAttendance, activeStudentSession]);
+  }, [mergedTodayAttendance]);
 
   const babMinutes = settings?.toiletBabMinutes ?? 10;
   const bakMinutes = settings?.toiletBakMinutes ?? 5;
@@ -298,6 +342,11 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
       }, 150);
     }
 
+    primeAudioAndTts();
+    const unlockAudio = () => primeAudioAndTts();
+    window.addEventListener('pointerdown', unlockAudio, { passive: true });
+    window.addEventListener('keydown', unlockAudio, { passive: true });
+
     const detachResumeListeners = attachCameraResumeListeners({
       getStream: () => streamRef.current,
       getVideo: () => videoRef.current,
@@ -311,6 +360,8 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
 
     return () => {
       mountedRef.current = false;
+      window.removeEventListener('pointerdown', unlockAudio);
+      window.removeEventListener('keydown', unlockAudio);
       detachResumeListeners();
       stopCamera();
       if (manualDebounceRef.current) clearTimeout(manualDebounceRef.current);
@@ -631,7 +682,7 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
     animFrameRef.current = requestAnimationFrame(runFrame);
   };
 
-  // Enqueue student attendance into fast millisecond micro-batch (no photos stored) + TTS
+  // Enqueue student attendance into fast millisecond micro-batch with INSTANT notification & TTS
   const submitStudentAttendance = useCallback(
     async (matchedStudent: Student, code: string, method: 'FACE_SCAN' | 'RFID_SCAN' | 'BARCODE_SCAN') => {
       if (!activeStudentSession) {
@@ -662,7 +713,7 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
       if (alreadyRecorded) {
         if (soundEnabled) {
           playErrorBeep();
-          speakIndonesian(`Presensi ganda ditolak, ${matchedStudent.name} sudah presensi pada sesi ini`);
+          speakIndonesian(`Presensi ganda ditolak, ${matchedStudent.name} sudah presensi`);
         }
         setStatusFeedback({
           type: 'error',
@@ -673,10 +724,61 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
       }
 
       inFlightStudentKeysRef.current.add(attendanceKey);
+
+      // Compute immediate status locally & fire Notification + Chime + TTS + Confetti at 0ms
+      const instantTime = formatWibTime24(new Date(), true);
+      const instantHhMm = instantTime.slice(0, 5);
+      const predictedIsLate = instantHhMm > (activeStudentSession.lateCutoffTime || '07:15');
+      const predictedStatus: 'Hadir' | 'Terlambat' = predictedIsLate ? 'Terlambat' : 'Hadir';
+      const studentClassName =
+        classesRef.current.find((c) => c.id === matchedStudent.classId)?.name || '';
+      const tempId = `opt-${Date.now()}-${matchedStudent.id}`;
+
+      optimisticAttendedRef.current.set(attendanceKey, {
+        timeIn: instantTime,
+        status: predictedStatus,
+        recordedAt: Date.now(),
+      });
+      setOptimisticTodayItems((prev) => [
+        {
+          id: tempId,
+          sessionId: activeStudentSession.id,
+          sessionName: activeStudentSession.name,
+          studentId: matchedStudent.id,
+          studentName: matchedStudent.name,
+          studentNis: matchedStudent.nis,
+          classId: matchedStudent.classId,
+          className: studentClassName,
+          date: getWibTodayStr(),
+          timeIn: instantTime,
+          status: predictedStatus,
+          method,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          updatedBy: 'kiosk',
+        },
+        ...prev.filter(
+          (p) => !(p.studentId === matchedStudent.id && String(p.sessionId || '') === activeStudentSession.id)
+        ),
+      ]);
+
+      if (soundEnabled) {
+        playSuccessChime();
+        speakIndonesian(
+          `${matchedStudent.name}, presensi ${activeStudentSession.name} berhasil, ${predictedIsLate ? 'terlambat' : 'hadir tepat waktu'}`
+        );
+      }
+      confetti({
+        particleCount: 70,
+        spread: 65,
+        origin: { y: 0.6 },
+      });
       setStatusFeedback({
-        type: 'pending',
-        title: `Memproses Presensi (${activeStudentSession.name})...`,
-        message: `${matchedStudent.name} sedang dicatat otomatis...`,
+        type: 'success',
+        title: predictedIsLate
+          ? `Presensi Terlambat (${activeStudentSession.name})`
+          : `Presensi Berhasil (${activeStudentSession.name})`,
+        message: `${matchedStudent.name} (${instantTime} WIB) - Status: ${predictedStatus}`,
       });
 
       try {
@@ -689,14 +791,10 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
 
         if (res.offline) {
           optimisticAttendedRef.current.set(attendanceKey, {
-            timeIn: wibNowHhMm,
+            timeIn: instantTime,
             status: 'Offline',
             recordedAt: Date.now(),
           });
-          if (soundEnabled) {
-            playWarningTone();
-            speakIndonesian(`${matchedStudent.name}, presensi disimpan di mode offline`);
-          }
           setStatusFeedback({
             type: 'warning',
             title: 'Tersimpan di Mode Offline',
@@ -706,40 +804,44 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
         }
 
         if (res.success && (res.attendance || res.deduped)) {
+          const finalStatus = res.attendance?.status || predictedStatus;
+          const finalTimeIn = res.attendance?.timeIn || instantTime;
           optimisticAttendedRef.current.set(attendanceKey, {
-            timeIn: res.attendance?.timeIn || wibNowHhMm,
-            status: res.attendance?.status || 'Hadir',
+            timeIn: finalTimeIn,
+            status: finalStatus,
             recordedAt: Date.now(),
           });
-          const isLate = res.attendance?.status === 'Terlambat';
-          if (soundEnabled) {
-            playSuccessChime();
-            speakIndonesian(
-              `${matchedStudent.name}, presensi ${activeStudentSession.name} berhasil, ${isLate ? 'status terlambat' : 'hadir tepat waktu'}`
-            );
-          }
-          confetti({
-            particleCount: 70,
-            spread: 65,
-            origin: { y: 0.6 },
-          });
-
+          setOptimisticTodayItems((prev) =>
+            prev.map((item) =>
+              item.id === tempId
+                ? {
+                    ...item,
+                    id: res.attendance?.id || item.id,
+                    timeIn: finalTimeIn,
+                    status: finalStatus,
+                  }
+                : item
+            )
+          );
+          const serverLate = finalStatus === 'Terlambat';
           setStatusFeedback({
             type: 'success',
-            title: isLate ? `Presensi Terlambat (${activeStudentSession.name})` : `Presensi Berhasil (${activeStudentSession.name})`,
-            message: res.attendance
-              ? `${matchedStudent.name} (${res.attendance.timeIn} WIB) - Status: ${res.attendance.status}`
-              : res.message || `${matchedStudent.name} berhasil presensi.`,
+            title: serverLate
+              ? `Presensi Terlambat (${activeStudentSession.name})`
+              : `Presensi Berhasil (${activeStudentSession.name})`,
+            message: `${matchedStudent.name} (${finalTimeIn} WIB) - Status: ${finalStatus}`,
           });
-
           void notifyFaceDatabaseChanged();
         } else {
+          setOptimisticTodayItems((prev) => prev.filter((item) => item.id !== tempId));
           if (res.duplicate) {
             optimisticAttendedRef.current.set(attendanceKey, {
-              timeIn: wibNowHhMm,
+              timeIn: instantTime,
               status: 'Hadir',
               recordedAt: Date.now(),
             });
+          } else {
+            optimisticAttendedRef.current.delete(attendanceKey);
           }
           if (soundEnabled) {
             playErrorBeep();
@@ -756,6 +858,8 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
           });
         }
       } catch (err: any) {
+        setOptimisticTodayItems((prev) => prev.filter((item) => item.id !== tempId));
+        optimisticAttendedRef.current.delete(attendanceKey);
         if (soundEnabled) {
           playErrorBeep();
           speakIndonesian(`Presensi ${matchedStudent.name} gagal diproses`);
@@ -884,14 +988,14 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
     if (student && hasLongerPrefixCandidate) {
       manualDebounceRef.current = setTimeout(() => {
         void handleScanCard(trimmed);
-      }, 200);
+      }, 75);
       return;
     }
 
     if (trimmed.length >= 4) {
       manualDebounceRef.current = setTimeout(() => {
         void handleScanCard(trimmed);
-      }, 550);
+      }, 280);
     }
   };
 
@@ -899,7 +1003,7 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
     matchDirectly: (candidate: string) => Boolean(matchStudentByScanCode(students, candidate).student),
     shouldDeferImmediateMatch: (candidate: string) =>
       matchStudentByScanCode(students, candidate).hasLongerPrefixCandidate,
-    autoSubmitDelayMs: 90,
+    autoSubmitDelayMs: 35,
   });
 
   const handleConfirmToiletReturn = useCallback(
@@ -1039,7 +1143,7 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
             <div className="relative z-10 flex items-center justify-between gap-4">
               <div className="space-y-1">
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-white/20 text-[11px] font-semibold uppercase tracking-wider">
-                  <span>Otomatis Tanpa Klik • Batch 3 Detik • Suara TTS {soundEnabled ? 'Aktif' : 'Mati'}</span>
+                  <span>Otomatis Tanpa Klik • Respon Milidetik • Suara TTS {soundEnabled ? 'Aktif' : 'Mati'}</span>
                 </span>
                 <h2 className="text-lg sm:text-2xl font-black tracking-tight">
                   Scan Otomatis (NISN / NIS / Kode RFID / Wajah)
@@ -1546,7 +1650,7 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
             )}
           </div>
 
-          {/* Attendance Today Card (Auto-reloads continuously per active session, isolated from other sessions) */}
+          {/* Attendance Today Card (Strictly isolated per active session) */}
           <div className="p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
             <div>
               <h3 className="text-base font-bold text-slate-900 dark:text-white">
@@ -1554,17 +1658,17 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 {activeStudentSession
-                  ? `Total ${displayTodayAttendance.length} siswa tercatat (${activeStudentSession.name} & Izin/Sakit Harian)`
-                  : `${displayTodayAttendance.length} catatan Izin/Sakit hari ini (di luar jam sesi scan)`}
+                  ? `Total ${displayTodayAttendance.length} siswa tercatat khusus pada sesi ${activeStudentSession.name}`
+                  : 'Tidak ada sesi scan presensi siswa yang sedang aktif saat ini.'}
               </p>
             </div>
 
-            <div className="space-y-2 max-h-[380px] overflow-y-auto pr-1">
+            <div className="space-y-2 max-h-[340px] overflow-y-auto pr-1">
               {displayTodayAttendance.length === 0 ? (
-                <div className="py-10 text-center text-slate-400 text-xs">
+                <div className="py-8 text-center text-slate-400 text-xs">
                   {activeStudentSession
                     ? `Belum ada siswa yang presensi pada sesi ${activeStudentSession.name} hari ini.`
-                    : 'Tidak ada sesi scan aktif maupun catatan Izin/Sakit hari ini.'}
+                    : 'Scan sesi akan ditampilkan ketika jadwal sesi siswa aktif.'}
                 </div>
               ) : (
                 displayTodayAttendance.map((item) => (
@@ -1605,6 +1709,41 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
                 ))
               )}
             </div>
+
+            {todaySessionlessPermits.length > 0 && (
+              <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2">
+                <div className="flex items-center justify-between text-xs font-bold text-slate-600 dark:text-slate-300">
+                  <span>Izin / Sakit Hari Ini (Tanpa Sesi)</span>
+                  <span className="px-2 py-0.5 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 text-[10px]">
+                    {todaySessionlessPermits.length} Siswa
+                  </span>
+                </div>
+                <div className="space-y-1.5 max-h-[180px] overflow-y-auto pr-1">
+                  {todaySessionlessPermits.map((item) => (
+                    <div
+                      key={item.id}
+                      className="p-2.5 rounded-xl bg-blue-50/60 dark:bg-blue-950/20 border border-blue-100 dark:border-blue-900/50 flex items-center justify-between"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                          {item.studentName || 'Siswa'}
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {item.className ? `${item.className} • ` : ''}
+                          NIS: {item.studentNis || '-'}
+                        </div>
+                      </div>
+                      <div className="text-right flex-shrink-0 ml-2">
+                        <span className="inline-block px-2 py-0.5 rounded-lg text-[10px] font-bold bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300">
+                          {item.status}
+                        </span>
+                        <div className="text-[10px] font-mono text-slate-400 mt-0.5">{item.timeIn}</div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </div>

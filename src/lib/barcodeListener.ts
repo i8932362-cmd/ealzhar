@@ -99,7 +99,7 @@ export function useHardwareBarcodeScanner(
           clearTimeout(timerRef.current);
         }
 
-        const autoSubmitDelay = isDirect ? 160 : (currentOpts?.autoSubmitDelayMs ?? 120);
+        const autoSubmitDelay = isDirect ? 75 : (currentOpts?.autoSubmitDelayMs ?? 60);
         timerRef.current = setTimeout(() => {
           if (bufferRef.current.trim().length >= 3) {
             flushBuffer();

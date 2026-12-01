@@ -471,7 +471,7 @@ function doGet(e) {
     }
 
     if (action === 'counselingRadar') {
-      return jsonOutput_(handleGetCounselingRadar_(ss));
+      return jsonOutput_(handleGetCounselingRadar_(ss, params));
     }
 
     if (action === 'auditLog') {
@@ -1699,9 +1699,11 @@ function resolveSessionForAttendance_(ss, targetType, requestedSessionId, hhmm, 
         if (allowClosedById || isTimeInSession_(hhmm, s.startTime, s.endTime)) {
           return s;
         }
-        break;
+        // Strict per-session isolation: never redirect an explicit session request into another session
+        return null;
       }
     }
+    if (!allowClosedById) return null;
   }
   var auto = resolveActiveSession_(sessions, targetType, hhmm);
   if (auto) return auto;
@@ -1716,9 +1718,31 @@ function resolveSessionForAttendance_(ss, targetType, requestedSessionId, hhmm, 
 }
 
 function readAttendanceAcrossSessionSheets_(ss, targetType, optionalSessionId) {
+  var reqSession = String(optionalSessionId || '').trim();
+  var legacyName = targetType === 'teacher' ? 'TeacherAttendance' : 'StudentAttendance';
+
+  // Standalone / sessionless records ONLY (Izin / Sakit Tanpa Sesi)
+  if (reqSession === 'TANPA_SESI') {
+    var soloRows = [];
+    var seenSoloIds = {};
+    if (ss.getSheetByName(legacyName)) {
+      var legacyOnlyRows = readActiveRows_(ss, legacyName);
+      for (var lr0 = 0; lr0 < legacyOnlyRows.length; lr0++) {
+        var lrec0 = legacyOnlyRows[lr0];
+        if (lrec0.sessionId && String(lrec0.sessionId).trim() !== '') continue;
+        if (seenSoloIds[String(lrec0.id)]) continue;
+        seenSoloIds[String(lrec0.id)] = true;
+        lrec0.sessionId = '';
+        lrec0.sessionName = (lrec0.status === 'Izin' || lrec0.status === 'Sakit') ? 'Tanpa Sesi' : 'Riwayat Umum';
+        soloRows.push(lrec0);
+      }
+    }
+    return soloRows;
+  }
+
   var sessions = readSortedSessions_(ss).filter(function (s) {
     if (s.targetType !== targetType) return false;
-    if (optionalSessionId && String(s.id) !== String(optionalSessionId)) return false;
+    if (reqSession && String(s.id) !== reqSession) return false;
     return true;
   });
 
@@ -1736,15 +1760,14 @@ function readAttendanceAcrossSessionSheets_(ss, targetType, optionalSessionId) {
       var rec = sheetRows[r];
       if (seenIds[String(rec.id)]) continue;
       seenIds[String(rec.id)] = true;
-      if (!rec.sessionId) rec.sessionId = ses.id;
-      if (!rec.sessionName) rec.sessionName = ses.name;
+      rec.sessionId = ses.id;
+      rec.sessionName = ses.name;
       rows.push(rec);
     }
   }
 
   // Also include sessionless/legacy sheet records only when no specific sessionId filter is applied
-  if (!optionalSessionId) {
-    var legacyName = targetType === 'teacher' ? 'TeacherAttendance' : 'StudentAttendance';
+  if (!reqSession) {
     if (ss.getSheetByName(legacyName)) {
       var legacyRows = readActiveRows_(ss, legacyName);
       for (var lr = 0; lr < legacyRows.length; lr++) {
@@ -2289,14 +2312,14 @@ function handleSync_(ss, params) {
 
   var todayAttendance = [];
   var seenTodayAttIds = {};
-  function pushTodayStudentRec_(a, fallbackSessionId, fallbackSessionName) {
+  function pushTodayStudentRec_(a, authoritativeSessionId, authoritativeSessionName) {
     if (!a || String(a.date) !== parts.date) return;
     if (seenTodayAttIds[String(a.id)]) return;
     seenTodayAttIds[String(a.id)] = true;
     todayAttendance.push({
       id: a.id,
-      sessionId: a.sessionId || fallbackSessionId || '',
-      sessionName: a.sessionName || fallbackSessionName || ((a.status === 'Izin' || a.status === 'Sakit') ? 'Tanpa Sesi' : ''),
+      sessionId: authoritativeSessionId !== undefined ? authoritativeSessionId : (a.sessionId || ''),
+      sessionName: authoritativeSessionName !== undefined ? authoritativeSessionName : (a.sessionName || ((a.status === 'Izin' || a.status === 'Sakit') ? 'Tanpa Sesi' : '')),
       studentId: a.studentId,
       studentName: a.nama,
       studentNis: String(a.nis || ''),
@@ -2316,18 +2339,28 @@ function handleSync_(ss, params) {
     });
   }
 
-  if (activeStudentSession && activeStudentSession.sheetName) {
-    ensureSessionSheet_(ss, activeStudentSession);
-    var studentAttSessionRows = readActiveRows_(ss, activeStudentSession.sheetName);
+  var studentSessionsToday = sessions.filter(function (s) {
+    return s.targetType === 'student' && s.isActive && s.sheetName;
+  });
+  for (var ssIdx = 0; ssIdx < studentSessionsToday.length; ssIdx++) {
+    var stSes = studentSessionsToday[ssIdx];
+    ensureSessionSheet_(ss, stSes);
+    var studentAttSessionRows = readActiveRows_(ss, stSes.sheetName);
     for (var i = 0; i < studentAttSessionRows.length; i++) {
-      pushTodayStudentRec_(studentAttSessionRows[i], activeStudentSession.id, activeStudentSession.name);
+      pushTodayStudentRec_(studentAttSessionRows[i], stSes.id, stSes.name);
     }
   }
-  // Include sessionless student Izin/Sakit (and general StudentAttendance rows) for today
+  // Include sessionless student Izin/Sakit (and general StudentAttendance rows) strictly tagged with sessionId=''
   if (ss.getSheetByName('StudentAttendance')) {
     var sessionlessStudentRows = readActiveRows_(ss, 'StudentAttendance');
     for (var sl = 0; sl < sessionlessStudentRows.length; sl++) {
-      pushTodayStudentRec_(sessionlessStudentRows[sl], '', 'Tanpa Sesi');
+      var slRow = sessionlessStudentRows[sl];
+      if (slRow.sessionId && String(slRow.sessionId).trim() !== '') continue;
+      pushTodayStudentRec_(
+        slRow,
+        '',
+        (slRow.status === 'Izin' || slRow.status === 'Sakit') ? 'Tanpa Sesi' : 'Riwayat Umum'
+      );
     }
   }
   todayAttendance.sort(function (x, y) { return String(y.timeIn).localeCompare(String(x.timeIn)); });
@@ -5575,7 +5608,7 @@ function handleGetPermitsList_(ss, params) {
   };
 }
 
-function handleGetCounselingRadar_(ss) {
+function handleGetCounselingRadar_(ss, params) {
   var settingsRows = readActiveRows_(ss, 'Settings');
   var settings = settingsRows.length > 0 ? formatSettingsRow_(settingsRows[0]) : formatSettingsRow_({});
   var maxAlpa = settings.warningThresholdAbsent || 3;
@@ -5590,7 +5623,12 @@ function handleGetCounselingRadar_(ss) {
   var classMap = {};
   for (var c = 0; c < classes.length; c++) classMap[String(classes[c].id)] = classes[c].name;
 
-  var attRows = readAttendanceAcrossSessionSheets_(ss, 'student', '');
+  var sessionIdFilter = params ? String(params.sessionId || '').trim() : '';
+  var attRows = readAttendanceAcrossSessionSheets_(
+    ss,
+    'student',
+    (sessionIdFilter && sessionIdFilter !== 'ALL') ? sessionIdFilter : ''
+  );
   var permitRows = readActiveRows_(ss, 'ToiletPermits');
 
   var problems = [];

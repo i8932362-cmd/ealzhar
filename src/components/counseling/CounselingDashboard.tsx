@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import * as XLSX from 'xlsx';
 import {
   HeartHandshake,
@@ -14,6 +14,7 @@ import { useAuth } from '../../context/AuthContext.tsx';
 import { useSync } from '../../context/SyncContext.tsx';
 import { ProblemStudent } from '../../types/index.ts';
 import { gasGet, gasPost, getWibTodayStr } from '../../lib/api.ts';
+import { sortSessions } from '../../lib/sessions.ts';
 import { emitActionToast } from '../../lib/toast.ts';
 
 export const CounselingDashboard: React.FC = () => {
@@ -21,11 +22,27 @@ export const CounselingDashboard: React.FC = () => {
   const {
     settings,
     students,
+    sessions,
+    activeStudentSession,
     followUpNotes,
     serverVersion,
     serverDate,
     notifyFaceDatabaseChanged,
   } = useSync();
+
+  const studentSessions = useMemo(
+    () => sortSessions(sessions.filter((s) => s.targetType === 'student')),
+    [sessions]
+  );
+  const [sessionFilter, setSessionFilter] = useState<string>(
+    () => activeStudentSession?.id || studentSessions[0]?.id || 'TANPA_SESI'
+  );
+
+  useEffect(() => {
+    const validIds = new Set(studentSessions.map((s) => s.id));
+    if (sessionFilter === 'TANPA_SESI' || validIds.has(sessionFilter)) return;
+    setSessionFilter(activeStudentSession?.id || studentSessions[0]?.id || 'TANPA_SESI');
+  }, [studentSessions, activeStudentSession?.id, sessionFilter]);
 
   const [problemStudents, setProblemStudents] = useState<ProblemStudent[]>([]);
   const [classComparison, setClassComparison] = useState<
@@ -55,8 +72,8 @@ export const CounselingDashboard: React.FC = () => {
   const loadAnalytics = useCallback(async () => {
     try {
       const [radarRes, recapRes] = await Promise.all([
-        gasGet<ProblemStudent[]>('counselingRadar'),
-        gasGet<{ classSummaries: any[] }>('studentRecap'),
+        gasGet<ProblemStudent[]>('counselingRadar', { sessionId: sessionFilter }),
+        gasGet<{ classSummaries: any[] }>('studentRecap', { sessionId: sessionFilter }),
       ]);
       if (radarRes.success && Array.isArray(radarRes.data)) {
         setProblemStudents(radarRes.data);
@@ -67,7 +84,7 @@ export const CounselingDashboard: React.FC = () => {
     } catch (err) {
       console.warn('Gagal memuat analitik BK:', err);
     }
-  }, []);
+  }, [sessionFilter]);
 
   useEffect(() => {
     void loadAnalytics();
@@ -161,7 +178,21 @@ export const CounselingDashboard: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <select
+            value={sessionFilter}
+            onChange={(e) => setSessionFilter(e.target.value)}
+            className="px-3 py-2.5 text-xs font-bold bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-800 dark:text-slate-100"
+            title="Pilih Sesi Presensi Siswa"
+          >
+            {studentSessions.map((ses) => (
+              <option key={ses.id} value={ses.id}>
+                {ses.name}
+              </option>
+            ))}
+            <option value="TANPA_SESI">Izin / Sakit (Tanpa Sesi)</option>
+          </select>
+
           <button
             onClick={() => {
               setNoteError(null);

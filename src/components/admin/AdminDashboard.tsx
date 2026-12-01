@@ -5672,6 +5672,7 @@ const TeacherRecapSection: React.FC<{
   teachers: Teacher[];
   sessions: AttendanceSession[];
 }> = ({ serverVersion, teachers, sessions }) => {
+  const { activeTeacherSession } = useSync();
   const teacherSessions = useMemo(
     () => sortSessions(sessions.filter((s) => s.targetType === 'teacher')),
     [sessions]
@@ -5680,7 +5681,16 @@ const TeacherRecapSection: React.FC<{
   const [period, setPeriod] = useState<'daily' | 'weekly' | 'monthly'>('daily');
   const [selectedDate, setSelectedDate] = useState<string>(todayStr);
   const [selectedMonth, setSelectedMonth] = useState<string>(todayStr.slice(0, 7));
-  const [sessionFilter, setSessionFilter] = useState<string>('ALL');
+  const [sessionFilter, setSessionFilter] = useState<string>(
+    () => activeTeacherSession?.id || teacherSessions[0]?.id || 'TANPA_SESI'
+  );
+
+  useEffect(() => {
+    const validIds = new Set(teacherSessions.map((s) => s.id));
+    if (sessionFilter === 'TANPA_SESI' || validIds.has(sessionFilter)) return;
+    setSessionFilter(activeTeacherSession?.id || teacherSessions[0]?.id || 'TANPA_SESI');
+  }, [teacherSessions, activeTeacherSession?.id, sessionFilter]);
+
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [recap, setRecap] = useState<TeacherRecapResponse | null>(null);
@@ -5707,7 +5717,7 @@ const TeacherRecapSection: React.FC<{
         userNip: targetTeacher?.nip || '',
         userEmail: targetTeacher?.email || '',
         userName: targetTeacher?.name || '',
-        sessionId: sessionFilter !== 'ALL' ? sessionFilter : undefined,
+        sessionId: sessionFilter,
       });
       if (res.success && Array.isArray(res.data)) {
         setIndividualHistory(res.data);
@@ -5731,8 +5741,8 @@ const TeacherRecapSection: React.FC<{
       const res = await gasGet<TeacherRecapResponse>(
         'teacherRecap',
         period === 'monthly'
-          ? { period, month: selectedMonth, sessionId: sessionFilter !== 'ALL' ? sessionFilter : undefined }
-          : { period, date: selectedDate, sessionId: sessionFilter !== 'ALL' ? sessionFilter : undefined }
+          ? { period, month: selectedMonth, sessionId: sessionFilter }
+          : { period, date: selectedDate, sessionId: sessionFilter }
       );
       if (res.success && (res as any).totals) {
         const raw = res as unknown as TeacherRecapResponse & { success: boolean };
@@ -6009,20 +6019,18 @@ const TeacherRecapSection: React.FC<{
               />
             </div>
 
-            {teacherSessions.length > 0 && (
-              <select
-                value={sessionFilter}
-                onChange={e => setSessionFilter(e.target.value)}
-                className="px-3 py-2 text-xs font-semibold bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl"
-              >
-                <option value="ALL">Semua Sesi Guru</option>
-                {teacherSessions.map(ses => (
-                  <option key={ses.id} value={ses.id}>
-                    {ses.name} ({ses.startTime}–{ses.endTime})
-                  </option>
-                ))}
-              </select>
-            )}
+            <select
+              value={sessionFilter}
+              onChange={e => setSessionFilter(e.target.value)}
+              className="px-3 py-2 text-xs font-semibold bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl"
+            >
+              {teacherSessions.map(ses => (
+                <option key={ses.id} value={ses.id}>
+                  {ses.name} ({ses.startTime}–{ses.endTime})
+                </option>
+              ))}
+              <option value="TANPA_SESI">Izin / Sakit (Tanpa Sesi)</option>
+            </select>
 
             <select
               value={statusFilter}

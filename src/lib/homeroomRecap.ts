@@ -250,20 +250,29 @@ function pickCanonicalDailyRecord(records: StudentAttendance[]): StudentAttendan
   })[0];
 }
 
+export function matchesSessionFilter(rec: Pick<StudentAttendance, 'sessionId'>, sessionFilter?: string): boolean {
+  if (!sessionFilter || sessionFilter === 'ALL') return true;
+  if (sessionFilter === 'TANPA_SESI') {
+    return !String(rec.sessionId || '').trim();
+  }
+  return String(rec.sessionId || '').trim() === sessionFilter;
+}
+
 /**
  * Merges historical attendance records fetched from Google Sheets (studentRecap)
- * with live real-time todayAttendance from SyncContext, deduplicating cleanly.
+ * with live real-time todayAttendance from SyncContext, deduplicating cleanly per session.
  */
 export function mergeAttendanceSources(
   historicalRecords: StudentAttendance[],
-  liveTodayRecords: StudentAttendance[]
+  liveTodayRecords: StudentAttendance[],
+  sessionFilter?: string
 ): StudentAttendance[] {
   const byKey = new Map<string, StudentAttendance>();
 
   const makeCompositeKey = (rec: StudentAttendance) => {
     const d = String(rec.date || '').trim();
     const sid = String(rec.studentId || '').trim();
-    const ses = String(rec.sessionId || rec.sessionName || 'default').trim();
+    const ses = String(rec.sessionId || 'TANPA_SESI').trim();
     if (rec.id && !rec.id.startsWith('local-')) {
       return `id:${rec.id}`;
     }
@@ -272,12 +281,14 @@ export function mergeAttendanceSources(
 
   for (const rec of historicalRecords || []) {
     if (!rec || !rec.studentId || !isValidIsoDate(rec.date)) continue;
+    if (!matchesSessionFilter(rec, sessionFilter)) continue;
     byKey.set(makeCompositeKey(rec), rec);
   }
 
   // Prefer live todayAttendance updates (reflects latest kiosk scans & manual corrections immediately)
   for (const rec of liveTodayRecords || []) {
     if (!rec || !rec.studentId || !isValidIsoDate(rec.date)) continue;
+    if (!matchesSessionFilter(rec, sessionFilter)) continue;
     const key = makeCompositeKey(rec);
     // Also replace any older entry matching same (studentId, date, sessionId)
     for (const [existingKey, existingVal] of byKey.entries()) {
@@ -296,8 +307,8 @@ export function mergeAttendanceSources(
 }
 
 /**
- * Builds the single source of truth daily attendance index.
- * Every student has at most 1 resolved DailyResolvedEntry per date,
+ * Builds the single source of truth daily attendance index for an isolated session.
+ * Every student has at most 1 resolved DailyResolvedEntry per date within the selected session,
  * guaranteeing that Weekly, Monthly, and Multi-Month totals equal the sum of Daily records.
  */
 export function buildDailyAttendanceIndex(
@@ -312,13 +323,7 @@ export function buildDailyAttendanceIndex(
   for (const rec of records) {
     if (!rec || !classStudentIds.has(rec.studentId)) continue;
     if (!isValidIsoDate(rec.date)) continue;
-    if (
-      sessionFilter !== 'ALL' &&
-      String(rec.sessionId || '') !== sessionFilter &&
-      !( !rec.sessionId && (rec.status === 'Izin' || rec.status === 'Sakit') )
-    ) {
-      continue;
-    }
+    if (!matchesSessionFilter(rec, sessionFilter)) continue;
 
     const key = `${rec.date}|${rec.studentId}`;
     const bucket = grouped.get(key);

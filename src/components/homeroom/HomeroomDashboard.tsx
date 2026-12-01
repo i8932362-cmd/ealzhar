@@ -26,6 +26,7 @@ import { useAuth } from '../../context/AuthContext.tsx';
 import { useSync } from '../../context/SyncContext.tsx';
 import { Student, StudentAttendance, StudentAttendanceStatus } from '../../types/index.ts';
 import { gasGet, postWithOfflineFallback, getWibTodayStr } from '../../lib/api.ts';
+import { sortSessions } from '../../lib/sessions.ts';
 import { emitActionToast } from '../../lib/toast.ts';
 import { PermitPhotoCapture } from '../common/PermitPhotoCapture.tsx';
 import {
@@ -104,11 +105,24 @@ export const HomeroomDashboard: React.FC = () => {
   const todayStr = serverDate || getWibTodayStr();
   const currentMonthStr = todayStr.slice(0, 7);
 
+  const studentSessions = useMemo(
+    () => sortSessions(sessions.filter((s) => s.targetType === 'student')),
+    [sessions]
+  );
+
   const [selectedClassId, setSelectedClassId] = useState<string>('');
   const [reportType, setReportType] = useState<HomeroomReportMode>('today');
-  const [sessionFilter, setSessionFilter] = useState<string>('ALL');
+  const [sessionFilter, setSessionFilter] = useState<string>(
+    () => activeStudentSession?.id || studentSessions[0]?.id || 'TANPA_SESI'
+  );
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [detailStudent, setDetailStudent] = useState<Student | null>(null);
+
+  useEffect(() => {
+    const validIds = new Set(studentSessions.map((s) => s.id));
+    if (sessionFilter === 'TANPA_SESI' || validIds.has(sessionFilter)) return;
+    setSessionFilter(activeStudentSession?.id || studentSessions[0]?.id || 'TANPA_SESI');
+  }, [studentSessions, activeStudentSession?.id, sessionFilter]);
 
   // Period navigation states
   const [selectedDate, setSelectedDate] = useState<string>(todayStr);
@@ -176,11 +190,6 @@ export const HomeroomDashboard: React.FC = () => {
     }
   }, [classes, user, selectedClassId]);
 
-  const studentSessions = useMemo(
-    () => sessions.filter((s) => s.targetType === 'student'),
-    [sessions]
-  );
-
   const students = useMemo(
     () =>
       allStudents
@@ -192,7 +201,7 @@ export const HomeroomDashboard: React.FC = () => {
   const classStudentIds = useMemo(() => new Set(students.map((s) => s.id)), [students]);
   const currentClass = classes.find((c) => c.id === selectedClassId);
 
-  // Load full class attendance history from Google Sheets so past/future dates, weeks, months & inter-month totals work accurately
+  // Load full class attendance history from Google Sheets strictly for the selected standalone session
   const loadClassHistory = useCallback(
     async (silent = false) => {
       if (!selectedClassId) return;
@@ -204,7 +213,7 @@ export const HomeroomDashboard: React.FC = () => {
         const res = await gasGet<{
           records?: StudentAttendance[];
           studentSummaries?: Array<{ studentId: string; recentRecords: StudentAttendance[] }>;
-        }>('studentRecap', { classId: selectedClassId });
+        }>('studentRecap', { classId: selectedClassId, sessionId: sessionFilter });
 
         if (res.success) {
           let recs: StudentAttendance[] = [];
@@ -227,7 +236,7 @@ export const HomeroomDashboard: React.FC = () => {
         }
       }
     },
-    [selectedClassId]
+    [selectedClassId, sessionFilter]
   );
 
   useEffect(() => {
@@ -246,10 +255,10 @@ export const HomeroomDashboard: React.FC = () => {
     }
   }, [serverVersion, selectedClassId, loadClassHistory]);
 
-  // Merge Google Sheets historical records with live todayAttendance
+  // Merge Google Sheets historical records with live todayAttendance strictly within selected session
   const mergedAttendanceRecords = useMemo(
-    () => mergeAttendanceSources(historicalRecords, todayAttendance),
-    [historicalRecords, todayAttendance]
+    () => mergeAttendanceSources(historicalRecords, todayAttendance, sessionFilter),
+    [historicalRecords, todayAttendance, sessionFilter]
   );
 
   // Single Source of Truth Daily Index (every student has <= 1 resolved daily record per date)
@@ -399,10 +408,15 @@ export const HomeroomDashboard: React.FC = () => {
   }, [activePeriodData.studentRows, searchQuery]);
 
   // Period metadata for PDF & Excel headers
+  const selectedSessionObj = useMemo(
+    () => studentSessions.find((s) => s.id === sessionFilter) || null,
+    [studentSessions, sessionFilter]
+  );
+
   const activeSessionLabel = useMemo(() => {
-    if (sessionFilter === 'ALL') return 'Semua Sesi';
-    return studentSessions.find((s) => s.id === sessionFilter)?.name || 'Sesi Terpilih';
-  }, [sessionFilter, studentSessions]);
+    if (sessionFilter === 'TANPA_SESI') return 'Izin / Sakit (Tanpa Sesi)';
+    return selectedSessionObj?.name || 'Sesi Terpilih';
+  }, [sessionFilter, selectedSessionObj]);
 
   const pdfMeta: PdfSchoolMeta = useMemo(() => {
     let periodTitle = '';
@@ -625,7 +639,7 @@ export const HomeroomDashboard: React.FC = () => {
         sessionId:
           isPermitCorrection && !isEditingExistingRecord
             ? undefined
-            : correctionTarget.sessionId || (sessionFilter !== 'ALL' ? sessionFilter : activeStudentSession?.id) || undefined,
+            : correctionTarget.sessionId || (sessionFilter !== 'TANPA_SESI' ? sessionFilter : activeStudentSession?.id) || undefined,
         expectedUpdatedAt: correctionTarget.diubah_pada || correctionTarget.updatedAt || undefined,
         photoBase64: isPermitCorrection && correctionPhotoDataUrl ? correctionPhotoDataUrl : undefined,
       });
@@ -716,21 +730,19 @@ export const HomeroomDashboard: React.FC = () => {
             </select>
           )}
 
-          {studentSessions.length > 0 && (
-            <select
-              value={sessionFilter}
-              onChange={(e) => setSessionFilter(e.target.value)}
-              className="px-3 py-2 text-xs font-semibold bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-800 dark:text-slate-100"
-              title="Filter Sesi Presensi"
-            >
-              <option value="ALL">Semua Sesi</option>
-              {studentSessions.map((ses) => (
-                <option key={ses.id} value={ses.id}>
-                  {ses.name}
-                </option>
-              ))}
-            </select>
-          )}
+          <select
+            value={sessionFilter}
+            onChange={(e) => setSessionFilter(e.target.value)}
+            className="px-3 py-2 text-xs font-semibold bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-800 dark:text-slate-100"
+            title="Pilih Sesi Presensi"
+          >
+            {studentSessions.map((ses) => (
+              <option key={ses.id} value={ses.id}>
+                {ses.name}
+              </option>
+            ))}
+            <option value="TANPA_SESI">Izin / Sakit (Tanpa Sesi)</option>
+          </select>
 
           <button
             type="button"
@@ -877,7 +889,7 @@ export const HomeroomDashboard: React.FC = () => {
           <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">Terlambat</span>
           <div className="text-2xl font-black text-amber-500 mt-1">{activePeriodData.totals.terlambat}</div>
           <span className="text-[11px] text-slate-400">
-            &gt; {activeStudentSession?.lateCutoffTime || settings?.lateCutoffTime || '07:15'} WIB
+            &gt; {selectedSessionObj?.lateCutoffTime || activeStudentSession?.lateCutoffTime || settings?.lateCutoffTime || '07:15'} WIB
           </span>
         </div>
 

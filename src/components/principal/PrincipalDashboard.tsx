@@ -29,6 +29,7 @@ import { formatWibTime24, sortSessions } from '../../lib/sessions.ts';
 import {
   mergeAttendanceSources,
   buildDailyAttendanceIndex,
+  matchesSessionFilter,
   computeRecapForDates,
   getWeeksInMonth,
   computeMultiMonthRecap,
@@ -144,6 +145,7 @@ export const PrincipalDashboard: React.FC = () => {
     settings,
     sessions,
     activeStudentSession,
+    activeTeacherSession,
     guestBook,
     serverVersion,
     lastSyncedAt,
@@ -163,6 +165,26 @@ export const PrincipalDashboard: React.FC = () => {
     [sessions]
   );
 
+  // Overview tab standalone session selector for student todayAttendance
+  const [overviewStudentSession, setOverviewStudentSession] = useState<string>(
+    () => activeStudentSession?.id || studentSessions[0]?.id || 'TANPA_SESI'
+  );
+  useEffect(() => {
+    const validIds = new Set(studentSessions.map((s) => s.id));
+    if (overviewStudentSession === 'TANPA_SESI' || validIds.has(overviewStudentSession)) return;
+    setOverviewStudentSession(activeStudentSession?.id || studentSessions[0]?.id || 'TANPA_SESI');
+  }, [studentSessions, activeStudentSession?.id, overviewStudentSession]);
+
+  const overviewStudentSessionLabel = useMemo(() => {
+    if (overviewStudentSession === 'TANPA_SESI') return 'Izin / Sakit (Tanpa Sesi)';
+    return studentSessions.find((s) => s.id === overviewStudentSession)?.name || 'Sesi Siswa';
+  }, [overviewStudentSession, studentSessions]);
+
+  const overviewSessionTodayAttendance = useMemo(
+    () => todayAttendance.filter((a) => matchesSessionFilter(a, overviewStudentSession)),
+    [todayAttendance, overviewStudentSession]
+  );
+
   // Valid face counts (excluding orphans)
   const validStudentIdSet = useMemo(() => new Set(activeStudents.map((s) => s.id)), [activeStudents]);
   const validTeacherIdSet = useMemo(() => new Set(activeTeachers.map((t) => t.id)), [activeTeachers]);
@@ -180,12 +202,12 @@ export const PrincipalDashboard: React.FC = () => {
   );
 
   const presentStudentsToday = useMemo(
-    () => todayAttendance.filter((a) => a.status === 'Hadir' || a.status === 'Terlambat').length,
-    [todayAttendance]
+    () => overviewSessionTodayAttendance.filter((a) => a.status === 'Hadir' || a.status === 'Terlambat').length,
+    [overviewSessionTodayAttendance]
   );
   const lateStudentsToday = useMemo(
-    () => todayAttendance.filter((a) => a.status === 'Terlambat').length,
-    [todayAttendance]
+    () => overviewSessionTodayAttendance.filter((a) => a.status === 'Terlambat').length,
+    [overviewSessionTodayAttendance]
   );
   const guestTodayCount = useMemo(
     () => guestBook.filter((g) => g.date === todayStr).length,
@@ -302,7 +324,20 @@ export const PrincipalDashboard: React.FC = () => {
   const [tPeriod, setTPeriod] = useState<'daily' | 'weekly' | 'monthly'>('daily');
   const [tDate, setTDate] = useState<string>(todayStr);
   const [tMonth, setTMonth] = useState<string>(todayStr.slice(0, 7));
-  const [tSessionFilter, setTSessionFilter] = useState<string>('ALL');
+  const [tSessionFilter, setTSessionFilter] = useState<string>(
+    () => activeTeacherSession?.id || teacherSessions[0]?.id || 'TANPA_SESI'
+  );
+  useEffect(() => {
+    const validIds = new Set(teacherSessions.map((s) => s.id));
+    if (tSessionFilter === 'TANPA_SESI' || validIds.has(tSessionFilter)) return;
+    setTSessionFilter(activeTeacherSession?.id || teacherSessions[0]?.id || 'TANPA_SESI');
+  }, [teacherSessions, activeTeacherSession?.id, tSessionFilter]);
+
+  const tSessionFilterLabel = useMemo(() => {
+    if (tSessionFilter === 'TANPA_SESI') return 'Izin / Sakit (Tanpa Sesi)';
+    return teacherSessions.find((s) => s.id === tSessionFilter)?.name || 'Sesi Guru';
+  }, [tSessionFilter, teacherSessions]);
+
   const [tSearch, setTSearch] = useState<string>('');
   const [tStatusFilter, setTStatusFilter] = useState<string>('ALL');
   const [teacherRecap, setTeacherRecap] = useState<TeacherRecapPayload | null>(null);
@@ -323,12 +358,12 @@ export const PrincipalDashboard: React.FC = () => {
           ? {
               period: tPeriod,
               month: tMonth,
-              sessionId: tSessionFilter !== 'ALL' ? tSessionFilter : undefined,
+              sessionId: tSessionFilter,
             }
           : {
               period: tPeriod,
               date: tDate,
-              sessionId: tSessionFilter !== 'ALL' ? tSessionFilter : undefined,
+              sessionId: tSessionFilter,
             }
       );
       if (res.success && (res as any).totals) {
@@ -370,7 +405,7 @@ export const PrincipalDashboard: React.FC = () => {
           userNip: target?.nip || '',
           userEmail: target?.email || '',
           userName: target?.name || '',
-          sessionId: tSessionFilter !== 'ALL' ? tSessionFilter : undefined,
+          sessionId: tSessionFilter,
         });
         if (res.success && Array.isArray(res.data)) {
           setIndividualHistory(res.data);
@@ -523,7 +558,15 @@ export const PrincipalDashboard: React.FC = () => {
   const [allClsPeriod, setAllClsPeriod] = useState<'daily' | 'weekly' | 'monthly'>('daily');
   const [allClsDate, setAllClsDate] = useState<string>(todayStr);
   const [allClsMonth, setAllClsMonth] = useState<string>(todayStr.slice(0, 7));
-  const [allClsSession, setAllClsSession] = useState<string>('ALL');
+  const [allClsSession, setAllClsSession] = useState<string>(
+    () => activeStudentSession?.id || studentSessions[0]?.id || 'TANPA_SESI'
+  );
+  useEffect(() => {
+    const validIds = new Set(studentSessions.map((s) => s.id));
+    if (allClsSession === 'TANPA_SESI' || validIds.has(allClsSession)) return;
+    setAllClsSession(activeStudentSession?.id || studentSessions[0]?.id || 'TANPA_SESI');
+  }, [studentSessions, activeStudentSession?.id, allClsSession]);
+
   const [allClsSearch, setAllClsSearch] = useState<string>('');
   const [allClsLevelFilter, setAllClsLevelFilter] = useState<string>('ALL');
   const [allClsHistoryRecords, setAllClsHistoryRecords] = useState<StudentAttendance[]>([]);
@@ -558,7 +601,7 @@ export const PrincipalDashboard: React.FC = () => {
       const res = await gasGet<StudentRecapResponse>('studentRecap', {
         startDate: allClsDateBounds.startDate,
         endDate: allClsDateBounds.endDate,
-        sessionId: allClsSession !== 'ALL' ? allClsSession : undefined,
+        sessionId: allClsSession,
       });
       if (res.success && Array.isArray((res as any).records)) {
         setAllClsHistoryRecords((res as unknown as StudentRecapResponse).records);
@@ -577,8 +620,8 @@ export const PrincipalDashboard: React.FC = () => {
   }, [activeSubTab, classViewMode, serverVersion, fetchAllClassesRecap]);
 
   const mergedAllClassesRecords = useMemo(
-    () => mergeAttendanceSources(allClsHistoryRecords, todayAttendance),
-    [allClsHistoryRecords, todayAttendance]
+    () => mergeAttendanceSources(allClsHistoryRecords, todayAttendance, allClsSession),
+    [allClsHistoryRecords, todayAttendance, allClsSession]
   );
 
   // Per-class recap rows for All-Classes overview (and Overview tab today quick view)
@@ -631,12 +674,12 @@ export const PrincipalDashboard: React.FC = () => {
     allClsLevelFilter,
   ]);
 
-  // Quick today class rows for Overview tab
+  // Quick today class rows for Overview tab (strictly standalone for overviewStudentSession)
   const overviewTodayClassRows = useMemo(() => {
     return classes.map((cls) => {
       const clsStudents = activeStudents.filter((s) => s.classId === cls.id);
       const clsStudentIds = new Set(clsStudents.map((s) => s.id));
-      const idx = buildDailyAttendanceIndex(todayAttendance, clsStudentIds, 'ALL');
+      const idx = buildDailyAttendanceIndex(overviewSessionTodayAttendance, clsStudentIds, overviewStudentSession);
       const res = computeRecapForDates(clsStudents, idx, [todayStr]);
       return {
         cls,
@@ -651,7 +694,7 @@ export const PrincipalDashboard: React.FC = () => {
             : 0,
       };
     });
-  }, [classes, activeStudents, todayAttendance, todayStr]);
+  }, [classes, activeStudents, overviewSessionTodayAttendance, overviewStudentSession, todayStr]);
 
   // ============================================================================
   // PER-CLASS DETAILED DRILLDOWN STATE
@@ -664,7 +707,15 @@ export const PrincipalDashboard: React.FC = () => {
     shiftYearMonth(todayStr.slice(0, 7), -1),
     todayStr.slice(0, 7),
   ]);
-  const [clsSessionFilter, setClsSessionFilter] = useState<string>('ALL');
+  const [clsSessionFilter, setClsSessionFilter] = useState<string>(
+    () => activeStudentSession?.id || studentSessions[0]?.id || 'TANPA_SESI'
+  );
+  useEffect(() => {
+    const validIds = new Set(studentSessions.map((s) => s.id));
+    if (clsSessionFilter === 'TANPA_SESI' || validIds.has(clsSessionFilter)) return;
+    setClsSessionFilter(activeStudentSession?.id || studentSessions[0]?.id || 'TANPA_SESI');
+  }, [studentSessions, activeStudentSession?.id, clsSessionFilter]);
+
   const [clsStudentSearch, setClsStudentSearch] = useState<string>('');
   const [clsHistoryRecords, setClsHistoryRecords] = useState<StudentAttendance[]>([]);
   const [loadingClsRecap, setLoadingClsRecap] = useState<boolean>(false);
@@ -715,7 +766,7 @@ export const PrincipalDashboard: React.FC = () => {
         classId: selectedClassId,
         startDate: clsFetchBounds.startDate,
         endDate: clsFetchBounds.endDate,
-        sessionId: clsSessionFilter !== 'ALL' ? clsSessionFilter : undefined,
+        sessionId: clsSessionFilter,
       });
       if (res.success && Array.isArray((res as any).records)) {
         setClsHistoryRecords((res as unknown as StudentRecapResponse).records);
@@ -734,8 +785,8 @@ export const PrincipalDashboard: React.FC = () => {
   }, [activeSubTab, classViewMode, selectedClassId, serverVersion, fetchPerClassRecap]);
 
   const mergedPerClassRecords = useMemo(
-    () => mergeAttendanceSources(clsHistoryRecords, todayAttendance),
-    [clsHistoryRecords, todayAttendance]
+    () => mergeAttendanceSources(clsHistoryRecords, todayAttendance, clsSessionFilter),
+    [clsHistoryRecords, todayAttendance, clsSessionFilter]
   );
 
   const perClassDailyIndex = useMemo(
@@ -924,7 +975,7 @@ export const PrincipalDashboard: React.FC = () => {
                 {presentStudentsToday}
               </div>
               <div className="text-[11px] text-slate-500">
-                {lateStudentsToday} terlambat • Dari {activeStudents.length} siswa
+                {lateStudentsToday} terlambat • Sesi: {overviewStudentSessionLabel}
               </div>
             </div>
 
@@ -938,7 +989,7 @@ export const PrincipalDashboard: React.FC = () => {
                 <span className="text-sm font-bold text-slate-400">/ {activeTeachers.length}</span>
               </div>
               <div className="text-[11px] text-slate-500">
-                {enrolledTeacherFaces} wajah guru terdaftar • Klik tab Presensi Guru
+                Sesi: {tSessionFilterLabel} • {enrolledTeacherFaces} wajah terdaftar
               </div>
             </div>
 
@@ -982,17 +1033,32 @@ export const PrincipalDashboard: React.FC = () => {
                   <span>Kehadiran Per Kelas Hari Ini ({formatIndoDate(todayStr)})</span>
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Klik nama kelas untuk membuka riwayat &amp; rekap detail kelas tersebut.
+                  Menampilkan sesi <strong>{overviewStudentSessionLabel}</strong> secara terpisah. Klik nama kelas untuk melihat detail.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setActiveSubTab('classes_recap')}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 text-xs font-bold transition cursor-pointer"
-              >
-                <span>Buka Rekap Lengkap Kelas</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={overviewStudentSession}
+                  onChange={(e) => setOverviewStudentSession(e.target.value)}
+                  className="px-3 py-2 text-xs font-bold bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-800 dark:text-slate-100"
+                  title="Pilih Sesi Presensi Siswa"
+                >
+                  {studentSessions.map((ses) => (
+                    <option key={ses.id} value={ses.id}>
+                      {ses.name}
+                    </option>
+                  ))}
+                  <option value="TANPA_SESI">Izin / Sakit (Tanpa Sesi)</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() => setActiveSubTab('classes_recap')}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 text-xs font-bold transition cursor-pointer"
+                >
+                  <span>Buka Rekap Lengkap Kelas</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
 
             {overviewTodayClassRows.length === 0 ? (
@@ -1037,8 +1103,7 @@ export const PrincipalDashboard: React.FC = () => {
               <h3 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
                 <Users className="w-4 h-4 text-blue-600" />
                 <span>
-                  Log Kehadiran Siswa Hari Ini
-                  {activeStudentSession ? ` (${activeStudentSession.name})` : ''}
+                  Log Kehadiran Siswa Hari Ini — {overviewStudentSessionLabel}
                 </span>
               </h3>
               <span className="text-[11px] text-slate-400">
@@ -1046,9 +1111,9 @@ export const PrincipalDashboard: React.FC = () => {
               </span>
             </div>
 
-            {todayAttendance.length === 0 ? (
+            {overviewSessionTodayAttendance.length === 0 ? (
               <div className="py-8 text-center text-xs text-slate-400">
-                Belum ada data presensi siswa hari ini.
+                Belum ada data presensi siswa hari ini untuk sesi {overviewStudentSessionLabel}.
               </div>
             ) : (
               <div className="overflow-x-auto">
@@ -1063,7 +1128,7 @@ export const PrincipalDashboard: React.FC = () => {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {todayAttendance.slice(0, 15).map((row) => (
+                    {overviewSessionTodayAttendance.slice(0, 15).map((row) => (
                       <tr key={row.id}>
                         <td className="py-2.5 pr-3 font-bold text-slate-900 dark:text-white">
                           {row.studentName || '-'}
@@ -1232,20 +1297,18 @@ export const PrincipalDashboard: React.FC = () => {
                     />
                   </div>
 
-                  {teacherSessions.length > 0 && (
-                    <select
-                      value={tSessionFilter}
-                      onChange={(e) => setTSessionFilter(e.target.value)}
-                      className="px-3 py-2 text-xs font-semibold bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl"
-                    >
-                      <option value="ALL">Semua Sesi Guru</option>
-                      {teacherSessions.map((ses) => (
-                        <option key={ses.id} value={ses.id}>
-                          {ses.name}
-                        </option>
-                      ))}
-                    </select>
-                  )}
+                  <select
+                    value={tSessionFilter}
+                    onChange={(e) => setTSessionFilter(e.target.value)}
+                    className="px-3 py-2 text-xs font-semibold bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl"
+                  >
+                    {teacherSessions.map((ses) => (
+                      <option key={ses.id} value={ses.id}>
+                        {ses.name}
+                      </option>
+                    ))}
+                    <option value="TANPA_SESI">Izin / Sakit (Tanpa Sesi)</option>
+                  </select>
 
                   <select
                     value={tStatusFilter}
@@ -1276,20 +1339,18 @@ export const PrincipalDashboard: React.FC = () => {
                   ))}
                 </select>
 
-                {teacherSessions.length > 0 && (
-                  <select
-                    value={tSessionFilter}
-                    onChange={(e) => setTSessionFilter(e.target.value)}
-                    className="px-3 py-2.5 min-h-[42px] text-xs font-semibold bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl"
-                  >
-                    <option value="ALL">Semua Sesi</option>
-                    {teacherSessions.map((ses) => (
-                      <option key={ses.id} value={ses.id}>
-                        {ses.name}
-                      </option>
-                    ))}
-                  </select>
-                )}
+                <select
+                  value={tSessionFilter}
+                  onChange={(e) => setTSessionFilter(e.target.value)}
+                  className="px-3 py-2.5 min-h-[42px] text-xs font-semibold bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl"
+                >
+                  {teacherSessions.map((ses) => (
+                    <option key={ses.id} value={ses.id}>
+                      {ses.name}
+                    </option>
+                  ))}
+                  <option value="TANPA_SESI">Izin / Sakit (Tanpa Sesi)</option>
+                </select>
 
                 <div className="flex items-center gap-1.5 px-3 py-2 min-h-[42px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
                   <span className="text-[11px] font-semibold text-slate-500">Tanggal:</span>
@@ -1851,20 +1912,18 @@ export const PrincipalDashboard: React.FC = () => {
                     <option value="SMK">SMK</option>
                   </select>
 
-                  {studentSessions.length > 0 && (
-                    <select
-                      value={allClsSession}
-                      onChange={(e) => setAllClsSession(e.target.value)}
-                      className="px-3 py-2 text-xs font-semibold bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl"
-                    >
-                      <option value="ALL">Semua Sesi Siswa</option>
-                      {studentSessions.map((ses) => (
-                        <option key={ses.id} value={ses.id}>
-                          {ses.name}
-                        </option>
-                      ))}
-                    </select>
-                  )}
+                  <select
+                    value={allClsSession}
+                    onChange={(e) => setAllClsSession(e.target.value)}
+                    className="px-3 py-2 text-xs font-semibold bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl"
+                  >
+                    {studentSessions.map((ses) => (
+                      <option key={ses.id} value={ses.id}>
+                        {ses.name}
+                      </option>
+                    ))}
+                    <option value="TANPA_SESI">Izin / Sakit (Tanpa Sesi)</option>
+                  </select>
                 </div>
               </div>
             ) : (
@@ -1907,20 +1966,18 @@ export const PrincipalDashboard: React.FC = () => {
                     ))}
                   </div>
 
-                  {studentSessions.length > 0 && (
-                    <select
-                      value={clsSessionFilter}
-                      onChange={(e) => setClsSessionFilter(e.target.value)}
-                      className="px-3 py-2 min-h-[40px] text-xs font-semibold bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl"
-                    >
-                      <option value="ALL">Semua Sesi</option>
-                      {studentSessions.map((ses) => (
-                        <option key={ses.id} value={ses.id}>
-                          {ses.name}
-                        </option>
-                      ))}
-                    </select>
-                  )}
+                  <select
+                    value={clsSessionFilter}
+                    onChange={(e) => setClsSessionFilter(e.target.value)}
+                    className="px-3 py-2 min-h-[40px] text-xs font-semibold bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl"
+                  >
+                    {studentSessions.map((ses) => (
+                      <option key={ses.id} value={ses.id}>
+                        {ses.name}
+                      </option>
+                    ))}
+                    <option value="TANPA_SESI">Izin / Sakit (Tanpa Sesi)</option>
+                  </select>
 
                   <div className="relative flex-1 min-w-[180px]">
                     <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />

@@ -52,7 +52,7 @@ import {
   GPS_INACCURATE_MESSAGE,
   MAX_GPS_AGE_MS,
 } from '../../lib/geolocation.ts';
-import { playSuccessChime, playErrorBeep, speakIndonesian } from '../../lib/soundEffects.ts';
+import { playSuccessChime, playErrorBeep, speakIndonesian, primeAudioAndTts } from '../../lib/soundEffects.ts';
 
 export interface TeacherAttendanceViewProps {
   onReturnToPortal?: () => void;
@@ -179,7 +179,15 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
   const [teacherDisplayNip, setTeacherDisplayNip] = useState<string>('');
   const [selectedDate, setSelectedDate] = useState<string>(todayStr);
   const [recapMode, setRecapMode] = useState<'daily' | 'weekly' | 'monthly' | 'range' | 'all'>('daily');
-  const [sessionFilter, setSessionFilter] = useState<string>('ALL');
+  const [sessionFilter, setSessionFilter] = useState<string>(
+    () => activeTeacherSession?.id || teacherSessions[0]?.id || 'TANPA_SESI'
+  );
+
+  useEffect(() => {
+    const validIds = new Set(teacherSessions.map((s) => s.id));
+    if (sessionFilter === 'TANPA_SESI' || validIds.has(sessionFilter)) return;
+    setSessionFilter(activeTeacherSession?.id || teacherSessions[0]?.id || 'TANPA_SESI');
+  }, [teacherSessions, activeTeacherSession?.id, sessionFilter]);
   const [rangeStartDate, setRangeStartDate] = useState<string>(() => shiftUtcDate(todayStr, -6));
   const [rangeEndDate, setRangeEndDate] = useState<string>(todayStr);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
@@ -417,6 +425,10 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
     }
 
     void startCamera();
+    primeAudioAndTts();
+    const unlockAudio = () => primeAudioAndTts();
+    window.addEventListener('pointerdown', unlockAudio, { passive: true });
+    window.addEventListener('keydown', unlockAudio, { passive: true });
 
     const detachResumeListeners = attachCameraResumeListeners({
       getStream: () => streamRef.current,
@@ -431,6 +443,8 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
 
     return () => {
       mountedRef.current = false;
+      window.removeEventListener('pointerdown', unlockAudio);
+      window.removeEventListener('keydown', unlockAudio);
       detachResumeListeners();
       stopCamera();
     };
@@ -931,8 +945,10 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
   };
 
   const sessionFilteredHistory = useMemo(() => {
-    if (sessionFilter === 'ALL') return history;
-    return history.filter((h) => String(h.sessionId || '') === sessionFilter);
+    if (sessionFilter === 'TANPA_SESI') {
+      return history.filter((h) => !String(h.sessionId || '').trim());
+    }
+    return history.filter((h) => String(h.sessionId || '').trim() === sessionFilter);
   }, [history, sessionFilter]);
 
   const prevDateStr = shiftUtcDate(selectedDate, -1);
@@ -989,12 +1005,17 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
     }
   };
 
+  const selectedSessionLabel = useMemo(() => {
+    if (sessionFilter === 'TANPA_SESI') return 'Izin / Sakit (Tanpa Sesi)';
+    return teacherSessions.find((s) => s.id === sessionFilter)?.name || 'Sesi Guru';
+  }, [sessionFilter, teacherSessions]);
+
   const handleExportPersonalRecap = () => {
     const wb = XLSX.utils.book_new();
     const rows = recapRecords.map((r, idx) => ({
       No: idx + 1,
       Tanggal: r.date,
-      Sesi: r.sessionName || '-',
+      Sesi: r.sessionName || (r.sessionId ? '-' : 'Tanpa Sesi'),
       Nama_Guru: (r as any).teacherName || teacherDisplayName || user?.name || 'Guru',
       NIP: r.nip || teacherDisplayNip || '-',
       Jam_Masuk: r.timeIn || '-',
@@ -1004,12 +1025,15 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
       Catatan: r.notes || '-',
     }));
     const ws = XLSX.utils.json_to_sheet(
-      rows.length > 0 ? rows : [{ Info: `Tidak ada data presensi pada rentang yang dipilih (${selectedDate})` }]
+      rows.length > 0
+        ? rows
+        : [{ Info: `Tidak ada data presensi pada sesi ${selectedSessionLabel} (${selectedDate})` }]
     );
     XLSX.utils.book_append_sheet(wb, ws, 'Rekap_Presensi_Guru');
+    const sesSlug = selectedSessionLabel.replace(/[^a-zA-Z0-9]+/g, '_');
     XLSX.writeFile(
       wb,
-      `Rekap_Presensi_${(teacherDisplayName || user?.name || 'Guru').replace(/\s+/g, '_')}_${selectedDate}.xlsx`
+      `Rekap_Presensi_${(teacherDisplayName || user?.name || 'Guru').replace(/\s+/g, '_')}_${sesSlug}_${selectedDate}.xlsx`
     );
   };
 
@@ -1550,20 +1574,18 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
               </div>
             </div>
             <div className="flex items-center gap-1.5">
-              {teacherSessions.length > 0 && (
-                <select
-                  value={sessionFilter}
-                  onChange={(e) => setSessionFilter(e.target.value)}
-                  className="px-2.5 py-1.5 rounded-xl text-[11px] font-bold bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200"
-                >
-                  <option value="ALL">Semua Sesi</option>
-                  {teacherSessions.map((ses) => (
-                    <option key={ses.id} value={ses.id}>
-                      {ses.name}
-                    </option>
-                  ))}
-                </select>
-              )}
+              <select
+                value={sessionFilter}
+                onChange={(e) => setSessionFilter(e.target.value)}
+                className="px-2.5 py-1.5 rounded-xl text-[11px] font-bold bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200"
+              >
+                {teacherSessions.map((ses) => (
+                  <option key={ses.id} value={ses.id}>
+                    {ses.name}
+                  </option>
+                ))}
+                <option value="TANPA_SESI">Izin / Sakit (Tanpa Sesi)</option>
+              </select>
               <button
                 type="button"
                 onClick={handleExportPersonalRecap}

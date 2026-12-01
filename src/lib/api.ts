@@ -395,9 +395,9 @@ let batchBuffer: PendingBatchEntry[] = [];
 let batchTimer: number | null = null;
 let isFlushingBatch = false;
 
-// Fast millisecond micro-batch window: coalesces simultaneous scans without noticeable delay
-const BATCH_INTERVAL_MS = 120;
-const BATCH_DRAIN_MS = 45;
+// Ultra-fast millisecond micro-batch window: coalesces simultaneous scans with virtually zero latency
+const BATCH_INTERVAL_MS = 25;
+const BATCH_DRAIN_MS = 15;
 
 // Prevents duplicate overlapping scans for the same student in the same session while queued or flushing
 const activeBatchEntryByKey = new Map<string, PendingBatchEntry>();

@@ -131,7 +131,14 @@ export const AttendancePortalView: React.FC<AttendancePortalViewProps> = ({
         <div className="mt-8 pt-6 border-t border-white/15 flex flex-wrap items-center justify-center md:justify-start gap-4 text-xs">
           <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white/10 backdrop-blur-xs">
             <span className="w-2 h-2 rounded-full bg-emerald-400" />
-            <span>Presensi Hari Ini: <strong>{todayAttendance.length} Siswa</strong></span>
+            <span>
+              Presensi Hari Ini:{' '}
+              <strong>
+                {activeStudentSession
+                  ? `${todayAttendance.filter((a) => String(a.sessionId || '').trim() === String(activeStudentSession.id)).length} Siswa (${activeStudentSession.name})`
+                  : `${todayAttendance.filter((a) => !String(a.sessionId || '').trim()).length} Izin/Sakit (Tanpa Sesi)`}
+              </strong>
+            </span>
           </div>
           {activePermits.length > 0 && (
             <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-amber-500/20 text-amber-200 border border-amber-400/30">
