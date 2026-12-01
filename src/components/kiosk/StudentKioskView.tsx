@@ -21,7 +21,7 @@ import {
 } from 'lucide-react';
 import { Student, SchoolClass, ToiletPermit, FrequentToiletStudent, AttendanceSession } from '../../types/index.ts';
 import { useSync } from '../../context/SyncContext.tsx';
-import { queueStudentScanBatch, postWithOfflineFallback } from '../../lib/api.ts';
+import { queueStudentScanBatch, postWithOfflineFallback, getWibTodayStr } from '../../lib/api.ts';
 import { formatWibTime24, getNextUpcomingSessionForType, sortSessions } from '../../lib/sessions.ts';
 import { CameraPreviewStage } from '../common/CameraPreviewStage.tsx';
 import { PermitPhotoCapture } from '../common/PermitPhotoCapture.tsx';
@@ -1648,6 +1648,7 @@ const ManualAttendanceModal: React.FC<{
   const [selectedSessionId, setSelectedSessionId] = useState<string>(
     activeStudentSession?.id || studentSessions[0]?.id || ''
   );
+  const [selectedDate, setSelectedDate] = useState<string>(() => getWibTodayStr());
   const [status, setStatus] = useState<'Hadir' | 'Terlambat' | 'Izin' | 'Sakit' | 'Alpa'>('Izin');
   const [notes, setNotes] = useState('');
   const [photoDataUrl, setPhotoDataUrl] = useState('');
@@ -1663,6 +1664,10 @@ const ManualAttendanceModal: React.FC<{
       setError('Pilih siswa terlebih dahulu.');
       return;
     }
+    if (isPermitStatus && !selectedDate) {
+      setError(`Pilih tanggal pengajuan ${status} terlebih dahulu.`);
+      return;
+    }
     if (isPermitStatus && !photoDataUrl) {
       setError(`Pengajuan ${status} siswa wajib dilengkapi foto bukti/surat izin.`);
       return;
@@ -1676,7 +1681,8 @@ const ManualAttendanceModal: React.FC<{
         studentId: selectedStudentId,
         status,
         notes,
-        sessionId: selectedSessionId || undefined,
+        date: isPermitStatus ? selectedDate : undefined,
+        sessionId: isPermitStatus ? undefined : (selectedSessionId || undefined),
         photoBase64: isPermitStatus ? photoDataUrl : undefined,
       });
 
@@ -1697,7 +1703,11 @@ const ManualAttendanceModal: React.FC<{
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-xs p-2 sm:p-4 animate-in fade-in duration-150">
       <div className="w-full max-w-lg max-h-[92dvh] overflow-y-auto rounded-3xl bg-white dark:bg-slate-900 p-5 sm:p-8 shadow-2xl border border-slate-200 dark:border-slate-800 animate-in zoom-in-95">
         <h3 className="text-lg font-bold text-slate-900 dark:text-white">Presensi Manual Petugas</h3>
-        <p className="text-xs text-slate-500 mb-5">Tercatat ke Sheet khusus sesi yang dipilih dan masuk ke sheet Log.</p>
+        <p className="text-xs text-slate-500 mb-5">
+          {isPermitStatus
+            ? 'Pengajuan Izin / Sakit cukup memilih tanggal dan wajib dilengkapi foto bukti.'
+            : 'Tercatat ke Sheet khusus sesi yang dipilih dan masuk ke sheet Log.'}
+        </p>
 
         {error && (
           <div className="mb-4 p-3 rounded-xl bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 text-xs">
@@ -1706,23 +1716,38 @@ const ManualAttendanceModal: React.FC<{
         )}
 
         <form onSubmit={handleSubmit} className="space-y-4">
-          {studentSessions.length > 0 && (
+          {isPermitStatus ? (
             <div>
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                Sesi Presensi Siswa (24 Jam WIB)
+                Tanggal Izin / Sakit
               </label>
-              <select
-                value={selectedSessionId}
-                onChange={(e) => setSelectedSessionId(e.target.value)}
+              <input
+                type="date"
+                value={selectedDate}
+                onChange={(e) => setSelectedDate(e.target.value)}
                 className="w-full px-4 py-2.5 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl"
-              >
-                {studentSessions.map((ses) => (
-                  <option key={ses.id} value={ses.id}>
-                    {ses.name} ({ses.startTime}–{ses.endTime} WIB) • {ses.sheetName}
-                  </option>
-                ))}
-              </select>
+                required
+              />
             </div>
+          ) : (
+            studentSessions.length > 0 && (
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Sesi Presensi Siswa (24 Jam WIB)
+                </label>
+                <select
+                  value={selectedSessionId}
+                  onChange={(e) => setSelectedSessionId(e.target.value)}
+                  className="w-full px-4 py-2.5 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl"
+                >
+                  {studentSessions.map((ses) => (
+                    <option key={ses.id} value={ses.id}>
+                      {ses.name} ({ses.startTime}–{ses.endTime} WIB) • {ses.sheetName}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )
           )}
 
           <div>

@@ -138,6 +138,7 @@ export const HomeroomDashboard: React.FC = () => {
   // Correction Modal
   const [correctionTarget, setCorrectionTarget] = useState<StudentAttendance | null>(null);
   const [correctionStatus, setCorrectionStatus] = useState<StudentAttendanceStatus>('Hadir');
+  const [correctionDate, setCorrectionDate] = useState<string>('');
   const [correctionReason, setCorrectionReason] = useState<string>('');
   const [correctionPhotoDataUrl, setCorrectionPhotoDataUrl] = useState<string>('');
   const [correctionError, setCorrectionError] = useState<string | null>(null);
@@ -146,7 +147,8 @@ export const HomeroomDashboard: React.FC = () => {
   useEffect(() => {
     setCorrectionPhotoDataUrl('');
     setCorrectionError(null);
-  }, [correctionTarget]);
+    setCorrectionDate(correctionTarget?.date || selectedDate);
+  }, [correctionTarget, selectedDate]);
 
   // Close PDF dropdown on outside click
   useEffect(() => {
@@ -612,12 +614,16 @@ export const HomeroomDashboard: React.FC = () => {
     setCorrectionError(null);
 
     try {
+      const targetDate = (isPermitCorrection && correctionDate) ? correctionDate : correctionTarget.date;
       const res = await postWithOfflineFallback('manualStudentAttendance', {
         studentId: correctionTarget.studentId,
         status: correctionStatus,
         notes: `Koreksi: ${correctionReason}`,
-        date: correctionTarget.date,
-        sessionId: correctionTarget.sessionId || (sessionFilter !== 'ALL' ? sessionFilter : activeStudentSession?.id) || undefined,
+        date: targetDate,
+        sessionId:
+          isPermitCorrection && !correctionTarget.id
+            ? undefined
+            : correctionTarget.sessionId || (sessionFilter !== 'ALL' ? sessionFilter : activeStudentSession?.id) || undefined,
         expectedUpdatedAt: correctionTarget.diubah_pada || correctionTarget.updatedAt || undefined,
         photoBase64: isPermitCorrection && correctionPhotoDataUrl ? correctionPhotoDataUrl : undefined,
       });
@@ -1737,6 +1743,21 @@ export const HomeroomDashboard: React.FC = () => {
                   ))}
                 </div>
               </div>
+
+              {(correctionStatus === 'Izin' || correctionStatus === 'Sakit') && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Tanggal Izin / Sakit
+                  </label>
+                  <input
+                    type="date"
+                    value={correctionDate}
+                    onChange={(e) => setCorrectionDate(e.target.value)}
+                    className="w-full px-3 py-2 text-xs font-semibold bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl"
+                    required
+                  />
+                </div>
+              )}
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">

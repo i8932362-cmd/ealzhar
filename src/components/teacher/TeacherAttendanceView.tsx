@@ -218,21 +218,21 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
 
   const [showPermitModal, setShowPermitModal] = useState<boolean>(false);
   const [permitType, setPermitType] = useState<'Izin' | 'Sakit'>('Izin');
+  const [permitDate, setPermitDate] = useState<string>(todayStr);
   const [permitNotes, setPermitNotes] = useState<string>('');
-  const [permitSessionId, setPermitSessionId] = useState<string>('');
   const [permitPhotoDataUrl, setPermitPhotoDataUrl] = useState<string>('');
   const [permitError, setPermitError] = useState<string | null>(null);
   const [previewPermitPhoto, setPreviewPermitPhoto] = useState<{ src: string; title: string } | null>(null);
 
   useEffect(() => {
     if (showPermitModal) {
-      setPermitSessionId(activeTeacherSession?.id || teacherSessions[0]?.id || '');
+      setPermitDate(todayStr);
       setPermitError(null);
     } else {
       setPermitPhotoDataUrl('');
       setPermitError(null);
     }
-  }, [showPermitModal, activeTeacherSession?.id, teacherSessions]);
+  }, [showPermitModal, todayStr]);
 
   const loadTeacherHistory = useCallback(async () => {
     if (!user) return;
@@ -867,6 +867,11 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
 
   const handleSavePermit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!permitDate) {
+      setPermitError(`Pilih tanggal pengajuan ${permitType} terlebih dahulu.`);
+      playErrorBeep();
+      return;
+    }
     if (!permitPhotoDataUrl) {
       setPermitError(`Pengajuan ${permitType} wajib dilengkapi foto bukti/surat izin.`);
       playErrorBeep();
@@ -877,7 +882,7 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
     try {
       const res = await gasPost('teacherAttendance', {
         actionType: 'permit',
-        sessionId: permitSessionId || activeTeacherSession?.id || undefined,
+        date: permitDate,
         teacherId: myTeacher?.id || user?.id,
         teacherName: myTeacher?.name || user?.name,
         teacherNip: myTeacher?.nip || user?.nip || teacherDisplayNip || '',
@@ -893,7 +898,10 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
         setShowPermitModal(false);
         setPermitNotes('');
         setPermitPhotoDataUrl('');
-        setFeedback({ type: 'success', message: `Pengajuan ${permitType} dan foto bukti berhasil disimpan.` });
+        setFeedback({
+          type: 'success',
+          message: res.message || `Pengajuan ${permitType} tanggal ${permitDate} dan foto bukti berhasil disimpan.`,
+        });
         await notifyFaceDatabaseChanged();
         await loadTeacherHistory();
       } else {
@@ -1866,7 +1874,7 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
           <div className="w-full max-w-md max-h-[92dvh] overflow-y-auto rounded-3xl bg-white dark:bg-slate-900 p-5 sm:p-8 shadow-2xl border border-slate-200 dark:border-slate-800 animate-in zoom-in-95">
             <h3 className="text-base font-bold text-slate-900 dark:text-white">Pengajuan Izin / Sakit Guru</h3>
             <p className="text-xs text-slate-500 mb-4">
-              Pengajuan tercatat ke Sheet sesi guru yang dipilih dan wajib dilengkapi foto bukti untuk diperiksa Kepala Sekolah.
+              Cukup pilih tanggal izin atau sakit dan lengkapi foto bukti untuk diperiksa Kepala Sekolah.
             </p>
 
             {permitError && (
@@ -1876,24 +1884,18 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
             )}
 
             <form onSubmit={handleSavePermit} className="space-y-4">
-              {teacherSessions.length > 0 && (
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Pilih Sesi Guru (24 Jam WIB)
-                  </label>
-                  <select
-                    value={permitSessionId}
-                    onChange={(e) => setPermitSessionId(e.target.value)}
-                    className="w-full px-3 py-2 text-xs font-semibold bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl"
-                  >
-                    {teacherSessions.map((ses) => (
-                      <option key={ses.id} value={ses.id}>
-                        {ses.name} ({ses.startTime}–{ses.endTime} WIB)
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Tanggal Izin / Sakit
+                </label>
+                <input
+                  type="date"
+                  value={permitDate}
+                  onChange={(e) => setPermitDate(e.target.value)}
+                  className="w-full px-3 py-2 text-xs font-semibold bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl"
+                  required
+                />
+              </div>
               <div>
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                   Jenis Pengajuan
