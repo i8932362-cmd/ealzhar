@@ -19,7 +19,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.tsx';
 import { useSync } from '../../context/SyncContext.tsx';
-import { formatWibTime24 } from '../../lib/sessions.ts';
+import { formatWibTime24, getWibNowHhMm, isSessionInCheckoutMode } from '../../lib/sessions.ts';
 
 interface AttendancePortalViewProps {
   onSelectStudentKiosk: () => void;
@@ -107,22 +107,35 @@ export const AttendancePortalView: React.FC<AttendancePortalViewProps> = ({
               {currentTime ? `${currentTime} WIB` : '--:--:--'}
             </div>
             <div className="mt-2 text-[10px] text-blue-200 space-y-0.5">
-              <div>
-                Sesi Siswa:{' '}
-                <strong>
-                  {activeStudentSession
-                    ? `${activeStudentSession.name} (Cutoff ${activeStudentSession.lateCutoffTime} WIB)`
-                    : `Di luar jadwal • Default ${settings?.lateCutoffTime || '07:15'} WIB`}
-                </strong>
-              </div>
-              <div>
-                Sesi Guru:{' '}
-                <strong>
-                  {activeTeacherSession
-                    ? `${activeTeacherSession.name} (${activeTeacherSession.startTime}–${activeTeacherSession.endTime} WIB)`
-                    : 'Di luar jadwal sesi guru'}
-                </strong>
-              </div>
+              {(() => {
+                const nowHhMm = getWibNowHhMm();
+                const stdCheckout = isSessionInCheckoutMode(activeStudentSession, settings?.checkOutTime, nowHhMm);
+                const tchCheckout = isSessionInCheckoutMode(activeTeacherSession, settings?.checkOutTime, nowHhMm);
+                return (
+                  <>
+                    <div>
+                      Sesi Siswa:{' '}
+                      <strong>
+                        {activeStudentSession
+                          ? stdCheckout
+                            ? `${activeStudentSession.name} (Sesi Pulang • Tidak Dihitung Terlambat)`
+                            : `${activeStudentSession.name} (Cutoff ${activeStudentSession.lateCutoffTime} WIB)`
+                          : `Di luar jadwal • Default ${settings?.lateCutoffTime || '07:15'} WIB`}
+                      </strong>
+                    </div>
+                    <div>
+                      Sesi Guru:{' '}
+                      <strong>
+                        {activeTeacherSession
+                          ? tchCheckout
+                            ? `${activeTeacherSession.name} (Sesi Pulang • ${activeTeacherSession.startTime}–${activeTeacherSession.endTime} WIB)`
+                            : `${activeTeacherSession.name} (${activeTeacherSession.startTime}–${activeTeacherSession.endTime} WIB)`
+                          : 'Di luar jadwal sesi guru'}
+                      </strong>
+                    </div>
+                  </>
+                );
+              })()}
             </div>
           </div>
         </div>

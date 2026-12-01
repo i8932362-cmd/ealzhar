@@ -92,11 +92,13 @@ export interface SchoolClass {
 }
 
 export type SessionTargetType = 'student' | 'teacher';
+export type SessionMode = 'auto' | 'checkIn' | 'checkOut';
 
 export interface AttendanceSession {
   id: string;
   targetType: SessionTargetType;
   name: string;
+  sessionMode?: SessionMode;
   startTime: string; // HH:mm 24-jam WIB
   lateCutoffTime: string; // HH:mm 24-jam WIB
   endTime: string; // HH:mm 24-jam WIB
@@ -109,7 +111,7 @@ export interface AttendanceSession {
   updatedBy?: string;
 }
 
-export type StudentAttendanceStatus = 'Hadir' | 'Terlambat' | 'Izin' | 'Sakit' | 'Alpa';
+export type StudentAttendanceStatus = 'Hadir' | 'Terlambat' | 'Pulang' | 'Izin' | 'Sakit' | 'Alpa';
 export type AttendanceMethod = 'FACE_SCAN' | 'MANUAL' | 'RFID_SCAN' | 'BARCODE_SCAN';
 
 export interface StudentAttendance {
@@ -134,7 +136,7 @@ export interface StudentAttendance {
   updatedBy: string;
 }
 
-export type TeacherAttendanceStatus = 'Tepat Waktu' | 'Terlambat' | 'Izin' | 'Sakit' | 'Alpa';
+export type TeacherAttendanceStatus = 'Tepat Waktu' | 'Terlambat' | 'Pulang' | 'Izin' | 'Sakit' | 'Alpa';
 
 export interface TeacherAttendance {
   id: string;

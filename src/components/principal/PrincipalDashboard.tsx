@@ -53,6 +53,7 @@ interface TeacherRecapSummaryRow {
   email?: string;
   tepatWaktu: number;
   terlambat: number;
+  pulang?: number;
   izin: number;
   sakit: number;
   totalHadir: number;
@@ -79,13 +80,14 @@ interface TeacherRecapPayload {
   totals: {
     totalTeachers: number;
     totalRecords: number;
-    tepatWaktu: number;
-    terlambat: number;
-    izin: number;
-    sakit: number;
-    hadirTotal: number;
-    belumPresensi: number;
-    attendanceRate: number;
+  tepatWaktu: number;
+  terlambat: number;
+  pulang?: number;
+  izin: number;
+  sakit: number;
+  hadirTotal: number;
+  belumPresensi: number;
+  attendanceRate: number;
   };
   teacherSummaries: TeacherRecapSummaryRow[];
   records: TeacherAttendance[];
@@ -93,6 +95,7 @@ interface TeacherRecapPayload {
     date: string;
     tepatWaktu: number;
     terlambat: number;
+    pulang?: number;
     izin: number;
     sakit: number;
     total: number;
@@ -107,6 +110,8 @@ function getTeacherStatusClass(status: string): string {
   switch (status) {
     case 'Tepat Waktu':
       return 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800';
+    case 'Pulang':
+      return 'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/60 dark:text-sky-300 dark:border-sky-800';
     case 'Terlambat':
       return 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800';
     case 'Izin':
@@ -122,6 +127,8 @@ function getStudentStatusClass(status: string): string {
   switch (status) {
     case 'Hadir':
       return 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800';
+    case 'Pulang':
+      return 'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/60 dark:text-sky-300 dark:border-sky-800';
     case 'Terlambat':
       return 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800';
     case 'Izin':
@@ -451,6 +458,7 @@ export const PrincipalDashboard: React.FC = () => {
       if (tPeriod === 'daily') return row.latestStatus === tStatusFilter;
       if (tStatusFilter === 'Tepat Waktu') return row.tepatWaktu > 0;
       if (tStatusFilter === 'Terlambat') return row.terlambat > 0;
+      if (tStatusFilter === 'Pulang') return (row.pulang || 0) > 0;
       if (tStatusFilter === 'Izin') return row.izin > 0;
       if (tStatusFilter === 'Sakit') return row.sakit > 0;
       if (tStatusFilter === 'Belum Presensi') return row.totalRecorded === 0;
@@ -1318,6 +1326,7 @@ export const PrincipalDashboard: React.FC = () => {
                     <option value="ALL">Semua Status</option>
                     <option value="Tepat Waktu">Tepat Waktu</option>
                     <option value="Terlambat">Terlambat</option>
+                    <option value="Pulang">Pulang</option>
                     <option value="Izin">Izin</option>
                     <option value="Sakit">Sakit</option>
                     <option value="Belum Presensi">Belum Presensi</option>

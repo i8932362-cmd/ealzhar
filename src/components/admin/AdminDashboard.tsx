@@ -40,6 +40,7 @@ import {
   TeacherAttendance,
   AttendanceSession,
   SessionTargetType,
+  SessionMode,
   EducationLevel,
 } from '../../types/index.ts';
 import {
@@ -57,6 +58,7 @@ import {
   formatWibTime24,
   formatWibDateTime24,
   generateSessionSheetName,
+  isCheckoutSession,
   sortSessions,
 } from '../../lib/sessions.ts';
 import {
@@ -1042,6 +1044,7 @@ const SessionManagementCard: React.FC<{
   const [formState, setFormState] = useState<{
     targetType: SessionTargetType;
     name: string;
+    sessionMode: SessionMode;
     startTime: string;
     lateCutoffTime: string;
     endTime: string;
@@ -1051,6 +1054,7 @@ const SessionManagementCard: React.FC<{
   }>({
     targetType: 'student',
     name: '',
+    sessionMode: 'auto',
     startTime: '06:30',
     lateCutoffTime: '07:15',
     endTime: '12:00',
@@ -1078,6 +1082,7 @@ const SessionManagementCard: React.FC<{
     setFormState({
       targetType,
       name: defaultName,
+      sessionMode: 'auto',
       startTime: existingCount === 0 ? '06:00' : '12:01',
       lateCutoffTime: existingCount === 0 ? '07:15' : '13:00',
       endTime: existingCount === 0 ? '12:00' : '18:00',
@@ -1095,6 +1100,7 @@ const SessionManagementCard: React.FC<{
     setFormState({
       targetType: ses.targetType,
       name: ses.name,
+      sessionMode: ses.sessionMode || 'auto',
       startTime: ses.startTime,
       lateCutoffTime: ses.lateCutoffTime,
       endTime: ses.endTime,
@@ -1125,6 +1131,7 @@ const SessionManagementCard: React.FC<{
       const payloadData = {
         targetType: formState.targetType,
         name: formState.name.trim(),
+        sessionMode: formState.sessionMode || 'auto',
         startTime: formState.startTime,
         lateCutoffTime: formState.lateCutoffTime,
         endTime: formState.endTime,
@@ -1395,6 +1402,21 @@ const SessionManagementCard: React.FC<{
 
             <div>
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                Jenis / Mode Sesi
+              </label>
+              <select
+                value={formState.sessionMode}
+                onChange={(e) => setFormState((prev) => ({ ...prev, sessionMode: e.target.value as SessionMode }))}
+                className="w-full px-3.5 py-2.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl"
+              >
+                <option value="auto">Otomatis (Sesuai Nama / Jam Pulang)</option>
+                <option value="checkIn">Sesi Masuk</option>
+                <option value="checkOut">Sesi Pulang (Tidak Dihitung Terlambat)</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                 Urutan Prioritas
               </label>
               <input
@@ -1407,7 +1429,7 @@ const SessionManagementCard: React.FC<{
               />
             </div>
 
-            <div className="sm:col-span-2 flex items-end pb-2">
+            <div className="flex items-end pb-2">
               <label className="flex items-center gap-2 cursor-pointer text-xs font-semibold text-slate-700 dark:text-slate-200">
                 <input
                   type="checkbox"
@@ -1477,6 +1499,11 @@ const SessionManagementCard: React.FC<{
                   <div>
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="text-sm font-black text-slate-900 dark:text-white">{ses.name}</span>
+                      {isCheckoutSession(ses) && (
+                        <span className="px-2 py-0.5 rounded-md bg-sky-100 text-sky-700 dark:bg-sky-950/70 dark:text-sky-300 text-[10px] font-bold">
+                          Sesi Pulang
+                        </span>
+                      )}
                       {isRunningNow && (
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-600 text-white text-[10px] font-bold">
                           <span className="w-1.5 h-1.5 rounded-full bg-white animate-ping" />
@@ -5580,6 +5607,7 @@ interface TeacherRecapSummaryRow {
   email: string;
   tepatWaktu: number;
   terlambat: number;
+  pulang?: number;
   izin: number;
   sakit: number;
   totalHadir: number;
@@ -5621,6 +5649,7 @@ interface TeacherRecapResponse {
     totalRecords: number;
     tepatWaktu: number;
     terlambat: number;
+    pulang?: number;
     izin: number;
     sakit: number;
     hadirTotal: number;
@@ -5633,6 +5662,7 @@ interface TeacherRecapResponse {
     date: string;
     tepatWaktu: number;
     terlambat: number;
+    pulang?: number;
     izin: number;
     sakit: number;
     total: number;
@@ -5797,6 +5827,7 @@ const TeacherRecapSection: React.FC<{
     }
     if (statusFilter === 'Tepat Waktu') return item.tepatWaktu > 0;
     if (statusFilter === 'Terlambat') return item.terlambat > 0;
+    if (statusFilter === 'Pulang') return (item.pulang || 0) > 0;
     if (statusFilter === 'Izin') return item.izin > 0;
     if (statusFilter === 'Sakit') return item.sakit > 0;
     if (statusFilter === 'Belum Presensi') return item.totalRecorded === 0;
@@ -5877,6 +5908,9 @@ const TeacherRecapSection: React.FC<{
   const statusBadge = (status: string) => {
     if (status === 'Tepat Waktu') {
       return 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300';
+    }
+    if (status === 'Pulang') {
+      return 'bg-sky-100 text-sky-700 dark:bg-sky-950/70 dark:text-sky-300';
     }
     if (status === 'Terlambat') {
       return 'bg-amber-100 text-amber-700 dark:bg-amber-950/70 dark:text-amber-300';
@@ -6040,6 +6074,7 @@ const TeacherRecapSection: React.FC<{
               <option value="ALL">Semua Status</option>
               <option value="Tepat Waktu">Tepat Waktu</option>
               <option value="Terlambat">Terlambat</option>
+              <option value="Pulang">Pulang</option>
               <option value="Izin">Izin</option>
               <option value="Sakit">Sakit</option>
               <option value="Belum Presensi">Belum Presensi</option>
@@ -6123,6 +6158,11 @@ const TeacherRecapSection: React.FC<{
                   {day.terlambat > 0 && (
                     <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300">
                       T:{day.terlambat}
+                    </span>
+                  )}
+                  {(day.pulang || 0) > 0 && (
+                    <span className="px-1.5 py-0.5 rounded bg-sky-100 text-sky-700 dark:bg-sky-950 dark:text-sky-300">
+                      P:{day.pulang}
                     </span>
                   )}
                   {day.izin + day.sakit > 0 && (

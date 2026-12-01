@@ -234,7 +234,8 @@ export function formatIndoMonthShort(ymStr: string): string {
 }
 
 const STATUS_PRIORITY: Record<StudentAttendanceStatus, number> = {
-  Hadir: 5,
+  Hadir: 6,
+  Pulang: 5,
   Terlambat: 4,
   Izin: 3,
   Sakit: 2,
@@ -400,7 +401,7 @@ export function computeRecapForDates(
       const entry = dateMap?.get(std.id);
       if (!entry) {
         belumAda++;
-      } else if (entry.status === 'Hadir') {
+      } else if (entry.status === 'Hadir' || entry.status === 'Pulang') {
         hadir++;
       } else if (entry.status === 'Terlambat') {
         terlambat++;
@@ -445,7 +446,7 @@ export function computeRecapForDates(
       const entry = studentMap?.get(date);
       if (!entry) continue;
       dailyEntries.push(entry);
-      if (entry.status === 'Hadir') hadir++;
+      if (entry.status === 'Hadir' || entry.status === 'Pulang') hadir++;
       else if (entry.status === 'Terlambat') terlambat++;
       else if (entry.status === 'Izin') izin++;
       else if (entry.status === 'Sakit') sakit++;

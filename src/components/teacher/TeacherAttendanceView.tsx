@@ -25,7 +25,16 @@ import { useAuth } from '../../context/AuthContext.tsx';
 import { useSync } from '../../context/SyncContext.tsx';
 import { TeacherAttendance, SchoolLocation, Teacher } from '../../types/index.ts';
 import { gasGet, gasPost, getWibTodayStr } from '../../lib/api.ts';
-import { formatWibTime24, getNextUpcomingSessionForType, sortSessions } from '../../lib/sessions.ts';
+import {
+  formatWibTime24,
+  getNextUpcomingSessionForType,
+  isCheckoutSession,
+  isHhMmInSessionWindow,
+  isOvertimeCheckoutSession,
+  isSessionInCheckoutMode,
+  normalizeHhMm24,
+  sortSessions,
+} from '../../lib/sessions.ts';
 import { CameraPreviewStage } from '../common/CameraPreviewStage.tsx';
 import { PermitPhotoCapture } from '../common/PermitPhotoCapture.tsx';
 import { DriveImage } from '../common/DriveImage.tsx';
@@ -333,13 +342,6 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
     return () => window.clearInterval(timer);
   }, []);
 
-  // Reset per-session automation state when active teacher session switches automatically
-  useEffect(() => {
-    autoTriggeredSessionRef.current = null;
-    consecutiveMatchRef.current = { personId: '', count: 0 };
-    setEarlyCheckoutAutoEnabled(false);
-  }, [activeTeacherSession?.id]);
-
   // Sessionless Izin / Sakit for today applies independently of any session
   const todayPermitRecord = useMemo(
     () =>
@@ -352,30 +354,95 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
     [history, todayStr]
   );
 
+  // Overtime fallback: if outside any scheduled teacher session, check if teacher has an open
+  // check-in record today (timeIn without timeOut) so they can still check out ("Pulang", never "Terlambat").
+  const overtimeOpenSession = useMemo(() => {
+    if (activeTeacherSession || todayPermitRecord) return null;
+    const openRec = history.find(
+      (h) =>
+        h.date === todayStr &&
+        Boolean(h.timeIn) &&
+        !h.timeOut &&
+        h.status !== 'Izin' &&
+        h.status !== 'Sakit' &&
+        Boolean(h.sessionId)
+    );
+    if (!openRec) return null;
+    return teacherSessions.find((s) => String(s.id) === String(openRec.sessionId) && s.isActive !== false) || null;
+  }, [activeTeacherSession, todayPermitRecord, history, todayStr, teacherSessions]);
+
+  const effectiveTeacherSession = activeTeacherSession || overtimeOpenSession;
+  const isOvertimeTeacherCheckout = useMemo(() => {
+    if (!effectiveTeacherSession) return false;
+    if (overtimeOpenSession && !activeTeacherSession) return true;
+    return isOvertimeCheckoutSession(effectiveTeacherSession, wibNowHhMm);
+  }, [effectiveTeacherSession, overtimeOpenSession, activeTeacherSession, wibNowHhMm]);
+
+  // Reset per-session automation state when active teacher session switches automatically
+  useEffect(() => {
+    autoTriggeredSessionRef.current = null;
+    consecutiveMatchRef.current = { personId: '', count: 0 };
+    setEarlyCheckoutAutoEnabled(false);
+  }, [effectiveTeacherSession?.id]);
+
   // Strict per-session isolation for check-in/out; sessionless Izin/Sakit also counts for today
   const todayRecord = useMemo(() => {
     if (todayPermitRecord) return todayPermitRecord;
-    if (!activeTeacherSession) return undefined;
+    if (!effectiveTeacherSession) return undefined;
     return history.find(
-      (h) => h.date === todayStr && String(h.sessionId || '') === String(activeTeacherSession.id)
+      (h) => h.date === todayStr && String(h.sessionId || '') === String(effectiveTeacherSession.id)
     );
-  }, [history, todayStr, activeTeacherSession, todayPermitRecord]);
+  }, [history, todayStr, effectiveTeacherSession, todayPermitRecord]);
 
-  const checkOutTime = activeTeacherSession?.endTime || settings?.checkOutTime || '15:00';
+  const checkOutTime = useMemo(() => {
+    if (!effectiveTeacherSession) return normalizeHhMm24(settings?.checkOutTime, '15:00');
+    if (isCheckoutSession(effectiveTeacherSession)) {
+      return effectiveTeacherSession.startTime;
+    }
+    const adminCo = normalizeHhMm24(settings?.checkOutTime, '');
+    if (
+      adminCo &&
+      effectiveTeacherSession.sessionMode !== 'checkIn' &&
+      isHhMmInSessionWindow(adminCo, effectiveTeacherSession.startTime, effectiveTeacherSession.endTime)
+    ) {
+      return adminCo;
+    }
+    return effectiveTeacherSession.endTime || adminCo || '15:00';
+  }, [effectiveTeacherSession, settings?.checkOutTime]);
+
+  const isCheckoutMode = useMemo(() => {
+    if (!effectiveTeacherSession) return false;
+    if (isOvertimeTeacherCheckout) return true;
+    return isSessionInCheckoutMode(effectiveTeacherSession, settings?.checkOutTime, wibNowHhMm);
+  }, [effectiveTeacherSession, isOvertimeTeacherCheckout, settings?.checkOutTime, wibNowHhMm]);
 
   const activeAutoSession: 'outsideSession' | 'checkIn' | 'checkOut' | 'waitingCheckOut' | 'completed' =
     useMemo(() => {
       if (todayPermitRecord) return 'completed';
-      if (!activeTeacherSession) return 'outsideSession';
-      if (!todayRecord) return 'checkIn';
-      if (todayRecord.status === 'Izin' || todayRecord.status === 'Sakit' || todayRecord.timeOut) {
+      if (!effectiveTeacherSession) return 'outsideSession';
+      if (
+        todayRecord &&
+        (todayRecord.status === 'Izin' || todayRecord.status === 'Sakit' || todayRecord.timeOut)
+      ) {
         return 'completed';
       }
+      if (isCheckoutMode) {
+        return 'checkOut';
+      }
+      if (!todayRecord) return 'checkIn';
       if (todayRecord.timeIn) {
         return wibNowHhMm >= checkOutTime || earlyCheckoutAutoEnabled ? 'checkOut' : 'waitingCheckOut';
       }
       return 'checkIn';
-    }, [todayPermitRecord, activeTeacherSession, todayRecord, wibNowHhMm, checkOutTime, earlyCheckoutAutoEnabled]);
+    }, [
+      todayPermitRecord,
+      effectiveTeacherSession,
+      todayRecord,
+      isCheckoutMode,
+      wibNowHhMm,
+      checkOutTime,
+      earlyCheckoutAutoEnabled,
+    ]);
 
   const activeLocationsCount = useMemo(() => locations.filter((l) => l.isActive).length, [locations]);
   const isInsideRadius =
@@ -388,7 +455,7 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
     teacherFaceTemplates,
     teachers,
     user,
-    activeTeacherSession,
+    activeTeacherSession: effectiveTeacherSession,
     activeAutoSession,
     isInsideRadius,
     activeLocationsCount,
@@ -401,7 +468,7 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
     teacherFaceTemplates,
     teachers,
     user,
-    activeTeacherSession,
+    activeTeacherSession: effectiveTeacherSession,
     activeAutoSession,
     isInsideRadius,
     activeLocationsCount,
@@ -465,8 +532,9 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
       setFeedback(null);
 
       try {
-        if (!activeTeacherSession) {
+        if (!effectiveTeacherSession) {
           playErrorBeep();
+          speakIndonesian('Di luar jam sesi presensi guru yang aktif');
           setFeedback({
             type: 'error',
             message: nextTeacherSession
@@ -475,6 +543,8 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
           });
           return;
         }
+
+        const effectiveAction: 'checkIn' | 'checkOut' = isCheckoutMode ? 'checkOut' : actionType;
 
         // 1. Verify GPS freshness, accuracy, and radius strictly
         if (activeLocationsCount > 0) {
@@ -575,9 +645,9 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
         const resolvedTeacher = options?.matchedTeacher || myTeacher;
 
         // 3. Submit attendance (nama & nip only, ZERO photoBase64, strict per-session isolation)
-        const res = await gasPost<{ attendance: TeacherAttendance }>('teacherAttendance', {
-          actionType,
-          sessionId: activeTeacherSession.id,
+        const res = await gasPost<{ attendance: TeacherAttendance; isCheckout?: boolean }>('teacherAttendance', {
+          actionType: effectiveAction,
+          sessionId: effectiveTeacherSession.id,
           teacherId: resolvedTeacher?.id || user?.id,
           teacherName: resolvedTeacher?.name || user?.name,
           teacherNip: resolvedTeacher?.nip || user?.nip || teacherDisplayNip || '',
@@ -593,14 +663,28 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
         });
 
         if (res.success) {
+          const confirmedCheckout =
+            effectiveAction === 'checkOut' ||
+            Boolean((res as any).isCheckout) ||
+            res.attendance?.status === 'Pulang';
+          const resolvedName = resolvedTeacher?.name || user?.name || 'guru';
           playSuccessChime();
           speakIndonesian(
-            actionType === 'checkIn'
-              ? `Presensi masuk sesi ${activeTeacherSession.name} berhasil untuk ${resolvedTeacher?.name || user?.name || 'guru'}`
-              : `Presensi pulang sesi ${activeTeacherSession.name} berhasil untuk ${resolvedTeacher?.name || user?.name || 'guru'}`
+            confirmedCheckout
+              ? `Presensi pulang ${effectiveTeacherSession.name} berhasil untuk ${resolvedName}`
+              : `Presensi masuk ${effectiveTeacherSession.name} berhasil untuk ${resolvedName}, ${
+                  res.attendance?.status === 'Terlambat' ? 'terlambat' : 'tepat waktu'
+                }`
           );
           confetti({ particleCount: 70, spread: 60 });
-          setFeedback({ type: 'success', message: res.message || 'Presensi berhasil dicatat.' });
+          setFeedback({
+            type: 'success',
+            message:
+              res.message ||
+              (confirmedCheckout
+                ? `Presensi pulang ${effectiveTeacherSession.name} berhasil dicatat.`
+                : `Presensi masuk ${effectiveTeacherSession.name} berhasil dicatat.`),
+          });
           stopCamera();
           await notifyFaceDatabaseChanged();
           await loadTeacherHistory();
@@ -617,7 +701,8 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
       }
     },
     [
-      activeTeacherSession,
+      effectiveTeacherSession,
+      isCheckoutMode,
       nextTeacherSession,
       wibNowHhMm,
       activeLocationsCount,
@@ -988,7 +1073,7 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
   ]);
 
   const recapStats = useMemo(() => {
-    const tepatWaktu = recapRecords.filter((r) => r.status === 'Tepat Waktu').length;
+    const tepatWaktu = recapRecords.filter((r) => r.status === 'Tepat Waktu' || r.status === 'Pulang').length;
     const terlambat = recapRecords.filter((r) => r.status === 'Terlambat').length;
     const izin = recapRecords.filter((r) => r.status === 'Izin').length;
     const sakit = recapRecords.filter((r) => r.status === 'Sakit').length;
@@ -1259,28 +1344,36 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
           <div className="relative rounded-3xl overflow-hidden bg-slate-900 border border-slate-800 shadow-xl min-h-[340px] flex flex-col items-center justify-center p-4 sm:p-5 text-center space-y-3">
             {/* Session Indicator (Automatic 24h Switch & Strict Per-Session Sheet Isolation) */}
             <div className="w-full flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div className="inline-flex flex-wrap items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 text-slate-100 font-bold border border-slate-700 text-left">
-                <Clock className="w-3.5 h-3.5 text-indigo-400 flex-shrink-0" />
+              <div
+                className={`inline-flex flex-wrap items-center gap-1.5 px-3 py-1.5 rounded-xl font-bold border text-left ${
+                  isCheckoutMode
+                    ? 'bg-sky-950/90 text-sky-100 border-sky-700'
+                    : 'bg-slate-800 text-slate-100 border-slate-700'
+                }`}
+              >
+                <Clock className={`w-3.5 h-3.5 flex-shrink-0 ${isCheckoutMode ? 'text-sky-400' : 'text-indigo-400'}`} />
                 <span>
                   {todayPermitRecord
                     ? `Tercatat ${todayPermitRecord.status} Hari Ini (${todayStr}) • Tanpa Sesi`
-                    : !activeTeacherSession
+                    : !effectiveTeacherSession
                       ? nextTeacherSession
                         ? `Di Luar Jam Sesi • Berikutnya: ${nextTeacherSession.name} (${nextTeacherSession.startTime}–${nextTeacherSession.endTime} WIB)`
                         : `Di Luar Jadwal Sesi Guru (${wibNowHhMm} WIB)`
-                      : activeAutoSession === 'checkIn'
-                        ? `Sesi ${activeTeacherSession.name} (${activeTeacherSession.startTime}–${activeTeacherSession.endTime} WIB • Batas ${activeTeacherSession.lateCutoffTime} WIB) • Auto Masuk`
-                        : activeAutoSession === 'checkOut'
-                          ? `Sesi ${activeTeacherSession.name}: Auto Pulang Aktif`
+                      : activeAutoSession === 'checkOut'
+                        ? isOvertimeTeacherCheckout
+                          ? `Mode Pulang Perpanjangan (${effectiveTeacherSession.name}) • Masih di Sekolah (Tidak Dihitung Terlambat)`
+                          : `Sesi Pulang ${effectiveTeacherSession.name} (${effectiveTeacherSession.startTime}–${effectiveTeacherSession.endTime} WIB) • Auto Pulang Aktif`
+                        : activeAutoSession === 'checkIn'
+                          ? `Sesi ${effectiveTeacherSession.name} (${effectiveTeacherSession.startTime}–${effectiveTeacherSession.endTime} WIB • Batas ${effectiveTeacherSession.lateCutoffTime} WIB) • Auto Masuk`
                           : activeAutoSession === 'waitingCheckOut'
-                            ? `${activeTeacherSession.name}: Sudah Masuk (${todayRecord?.timeIn} WIB) • Pulang ${checkOutTime} WIB`
-                            : `Sesi ${activeTeacherSession.name}: Presensi Selesai`}
+                            ? `${effectiveTeacherSession.name}: Sudah Masuk (${todayRecord?.timeIn} WIB) • Pulang ${checkOutTime} WIB`
+                            : `Sesi ${effectiveTeacherSession.name}: Presensi Selesai`}
                 </span>
               </div>
 
-              {activeTeacherSession && !todayPermitRecord && (
+              {effectiveTeacherSession && !todayPermitRecord && (
                 <span className="px-2.5 py-1 rounded-lg bg-slate-800/90 text-emerald-300 border border-slate-700 font-mono text-[10px] font-bold">
-                  Sheet: {activeTeacherSession.sheetName}
+                  Sheet: {effectiveTeacherSession.sheetName}
                 </span>
               )}
 
@@ -1517,7 +1610,8 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
             <button
               onClick={() => void handleAttendanceSubmit('checkIn')}
               disabled={
-                !activeTeacherSession ||
+                !effectiveTeacherSession ||
+                isCheckoutMode ||
                 isSubmitting ||
                 Boolean(todayPermitRecord) ||
                 Boolean(todayRecord && todayRecord.timeIn)
@@ -1528,23 +1622,25 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
               <div className="text-[11px] font-normal opacity-80 mt-0.5">
                 {todayPermitRecord
                   ? `Tercatat ${todayPermitRecord.status} Hari Ini`
-                  : !activeTeacherSession
+                  : !effectiveTeacherSession
                     ? 'Di luar jam sesi guru'
-                    : todayRecord?.timeIn
-                      ? `Sudah Masuk (${todayRecord.timeIn} WIB)`
-                      : `Sesi ${activeTeacherSession.name}`}
+                    : isCheckoutMode
+                      ? 'Sedang Sesi Pulang'
+                      : todayRecord?.timeIn
+                        ? `Sudah Masuk (${todayRecord.timeIn} WIB)`
+                        : `Sesi ${effectiveTeacherSession.name}`}
               </div>
             </button>
 
             <button
               onClick={() => void handleAttendanceSubmit('checkOut')}
               disabled={
-                !activeTeacherSession ||
+                !effectiveTeacherSession ||
                 isSubmitting ||
                 Boolean(todayPermitRecord) ||
-                !todayRecord ||
-                todayRecord.status === 'Izin' ||
-                todayRecord.status === 'Sakit' ||
+                (!isCheckoutMode && !todayRecord?.timeIn) ||
+                todayRecord?.status === 'Izin' ||
+                todayRecord?.status === 'Sakit' ||
                 Boolean(todayRecord?.timeOut)
               }
               className="py-4 px-6 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm shadow-lg shadow-blue-600/20 disabled:opacity-50 transition text-center"
@@ -1553,11 +1649,17 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
               <div className="text-[11px] font-normal opacity-80 mt-0.5">
                 {todayPermitRecord
                   ? `Tercatat ${todayPermitRecord.status} Hari Ini`
-                  : !activeTeacherSession
+                  : !effectiveTeacherSession
                     ? 'Di luar jam sesi guru'
                     : todayRecord?.timeOut
                       ? `Sudah Pulang (${todayRecord.timeOut} WIB)`
-                      : 'Klik saat jam pulang'}
+                      : isCheckoutMode
+                        ? isOvertimeTeacherCheckout
+                          ? `Pulang Sekarang (${effectiveTeacherSession.name})`
+                          : `Sesi Pulang (${effectiveTeacherSession.name})`
+                        : todayRecord?.timeIn
+                          ? 'Klik saat jam pulang'
+                          : 'Presensi masuk terlebih dahulu'}
               </div>
             </button>
           </div>
@@ -1660,61 +1762,65 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
                     {slot.label}
                   </div>
                   <div className="text-[11px] font-bold truncate mt-0.5">{slot.date.slice(5)}</div>
-                  <div
-                    className={`mt-1.5 text-[10px] font-bold px-1.5 py-0.5 rounded inline-block truncate max-w-full ${
-                      slot.record
-                        ? slot.isCenter
-                          ? 'bg-white/20 text-white'
-                          : slot.record.status === 'Tepat Waktu'
-                          ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300'
-                          : slot.record.status === 'Terlambat'
-                          ? 'bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300'
-                          : 'bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-300'
-                        : slot.isCenter
-                        ? 'bg-white/10 text-indigo-100'
-                        : 'bg-slate-100 text-slate-400 dark:bg-slate-800'
-                    }`}
-                  >
-                    {slot.record ? slot.record.status : 'Kosong'}
-                  </div>
-                  <div className={`text-[10px] mt-1 font-mono ${slot.isCenter ? 'text-indigo-100' : 'text-slate-400'}`}>
-                    {slot.record ? `${slot.record.timeIn || '-'} / ${slot.record.timeOut || '-'}` : '-'}
-                  </div>
-                </button>
-              ))}
-            </div>
-
-            <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] space-y-1.5">
-              <div className="flex items-center justify-between">
-                <span className="font-bold text-slate-800 dark:text-slate-100">
-                  Detail {formatIndoShort(selectedDate)}
-                </span>
-                <span className="text-[10px] font-semibold text-slate-400">
-                  {selectedDateRecords.length} Sesi Tercatat
-                </span>
-              </div>
-              {selectedDateRecords.length > 0 ? (
-                <div className="space-y-1.5">
-                  {selectedDateRecords.map((rec) => (
                     <div
-                      key={rec.id}
-                      className="p-2 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800 space-y-1"
+                      className={`mt-1.5 text-[10px] font-bold px-1.5 py-0.5 rounded inline-block truncate max-w-full ${
+                        slot.record
+                          ? slot.isCenter
+                            ? 'bg-white/20 text-white'
+                            : slot.record.status === 'Tepat Waktu'
+                            ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300'
+                            : slot.record.status === 'Pulang'
+                            ? 'bg-sky-100 text-sky-700 dark:bg-sky-950 dark:text-sky-300'
+                            : slot.record.status === 'Terlambat'
+                            ? 'bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300'
+                            : 'bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-300'
+                          : slot.isCenter
+                          ? 'bg-white/10 text-indigo-100'
+                          : 'bg-slate-100 text-slate-400 dark:bg-slate-800'
+                      }`}
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-bold text-indigo-600 dark:text-indigo-400">
-                          {rec.sessionName || 'Sesi Guru'}
-                        </span>
-                        <span
-                          className={`px-2 py-0.5 rounded-md font-bold text-[10px] ${
-                            rec.status === 'Tepat Waktu'
-                              ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300'
-                              : rec.status === 'Terlambat'
-                                ? 'bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300'
-                                : 'bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-300'
-                          }`}
-                        >
-                          {rec.status}
-                        </span>
+                      {slot.record ? slot.record.status : 'Kosong'}
+                    </div>
+                    <div className={`text-[10px] mt-1 font-mono ${slot.isCenter ? 'text-indigo-100' : 'text-slate-400'}`}>
+                      {slot.record ? `${slot.record.timeIn || '-'} / ${slot.record.timeOut || '-'}` : '-'}
+                    </div>
+                  </button>
+                ))}
+              </div>
+
+              <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-slate-800 dark:text-slate-100">
+                    Detail {formatIndoShort(selectedDate)}
+                  </span>
+                  <span className="text-[10px] font-semibold text-slate-400">
+                    {selectedDateRecords.length} Sesi Tercatat
+                  </span>
+                </div>
+                {selectedDateRecords.length > 0 ? (
+                  <div className="space-y-1.5">
+                    {selectedDateRecords.map((rec) => (
+                      <div
+                        key={rec.id}
+                        className="p-2 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800 space-y-1"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-indigo-600 dark:text-indigo-400">
+                            {rec.sessionName || 'Sesi Guru'}
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded-md font-bold text-[10px] ${
+                              rec.status === 'Tepat Waktu'
+                                ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300'
+                                : rec.status === 'Pulang'
+                                  ? 'bg-sky-100 text-sky-700 dark:bg-sky-950 dark:text-sky-300'
+                                  : rec.status === 'Terlambat'
+                                    ? 'bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300'
+                                    : 'bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-300'
+                            }`}
+                          >
+                            {rec.status}
+                          </span>
                       </div>
                       <div className="flex items-center justify-between text-slate-500">
                         <span>
@@ -1871,6 +1977,8 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
                       className={`px-2 py-0.5 rounded-md font-bold text-[10px] ${
                         item.status === 'Tepat Waktu'
                           ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300'
+                          : item.status === 'Pulang'
+                          ? 'bg-sky-100 text-sky-700 dark:bg-sky-950 dark:text-sky-300'
                           : item.status === 'Terlambat'
                           ? 'bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300'
                           : 'bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-300'

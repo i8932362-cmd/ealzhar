@@ -29,7 +29,13 @@ import {
 } from '../../types/index.ts';
 import { useSync } from '../../context/SyncContext.tsx';
 import { queueStudentScanBatch, postWithOfflineFallback, getWibTodayStr } from '../../lib/api.ts';
-import { formatWibTime24, getNextUpcomingSessionForType, sortSessions } from '../../lib/sessions.ts';
+import {
+  formatWibTime24,
+  getNextUpcomingSessionForType,
+  isSessionInCheckoutMode,
+  isOvertimeCheckoutSession,
+  sortSessions,
+} from '../../lib/sessions.ts';
 import { CameraPreviewStage } from '../common/CameraPreviewStage.tsx';
 import { PermitPhotoCapture } from '../common/PermitPhotoCapture.tsx';
 import {
@@ -682,6 +688,15 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
     animFrameRef.current = requestAnimationFrame(runFrame);
   };
 
+  const isCheckoutMode = useMemo(
+    () => isSessionInCheckoutMode(activeStudentSession, settings?.checkOutTime, wibNowHhMm),
+    [activeStudentSession, settings?.checkOutTime, wibNowHhMm]
+  );
+  const isOvertimeCheckout = useMemo(
+    () => isOvertimeCheckoutSession(activeStudentSession, wibNowHhMm),
+    [activeStudentSession, wibNowHhMm]
+  );
+
   // Enqueue student attendance into fast millisecond micro-batch with INSTANT notification & TTS
   const submitStudentAttendance = useCallback(
     async (matchedStudent: Student, code: string, method: 'FACE_SCAN' | 'RFID_SCAN' | 'BARCODE_SCAN') => {
@@ -711,14 +726,21 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
         (optimisticPrev && Date.now() - optimisticPrev.recordedAt < 120000 ? optimisticPrev : undefined);
 
       if (alreadyRecorded) {
+        const dupCheckout = alreadyRecorded.status === 'Pulang' || isCheckoutMode;
         if (soundEnabled) {
           playErrorBeep();
-          speakIndonesian(`Presensi ganda ditolak, ${matchedStudent.name} sudah presensi`);
+          speakIndonesian(
+            dupCheckout
+              ? `Presensi pulang ganda ditolak, ${matchedStudent.name} sudah presensi pulang`
+              : `Presensi ganda ditolak, ${matchedStudent.name} sudah presensi`
+          );
         }
         setStatusFeedback({
           type: 'error',
-          title: 'Presensi Ganda Ditolak',
-          message: `${matchedStudent.name} sudah presensi di sesi ${activeStudentSession.name} (${alreadyRecorded.timeIn} WIB - ${alreadyRecorded.status}).`,
+          title: dupCheckout ? 'Presensi Pulang Ganda Ditolak' : 'Presensi Ganda Ditolak',
+          message: dupCheckout
+            ? `${matchedStudent.name} sudah presensi pulang di sesi ${activeStudentSession.name} (${alreadyRecorded.timeIn} WIB - ${alreadyRecorded.status}).`
+            : `${matchedStudent.name} sudah presensi di sesi ${activeStudentSession.name} (${alreadyRecorded.timeIn} WIB - ${alreadyRecorded.status}).`,
         });
         return;
       }
@@ -728,8 +750,13 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
       // Compute immediate status locally & fire Notification + Chime + TTS + Confetti at 0ms
       const instantTime = formatWibTime24(new Date(), true);
       const instantHhMm = instantTime.slice(0, 5);
-      const predictedIsLate = instantHhMm > (activeStudentSession.lateCutoffTime || '07:15');
-      const predictedStatus: 'Hadir' | 'Terlambat' = predictedIsLate ? 'Terlambat' : 'Hadir';
+      const checkoutNow = isSessionInCheckoutMode(activeStudentSession, settings?.checkOutTime, instantHhMm);
+      const predictedIsLate = !checkoutNow && instantHhMm > (activeStudentSession.lateCutoffTime || '07:15');
+      const predictedStatus: 'Hadir' | 'Terlambat' | 'Pulang' = checkoutNow
+        ? 'Pulang'
+        : predictedIsLate
+          ? 'Terlambat'
+          : 'Hadir';
       const studentClassName =
         classesRef.current.find((c) => c.id === matchedStudent.classId)?.name || '';
       const tempId = `opt-${Date.now()}-${matchedStudent.id}`;
@@ -765,7 +792,9 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
       if (soundEnabled) {
         playSuccessChime();
         speakIndonesian(
-          `${matchedStudent.name}, presensi ${activeStudentSession.name} berhasil, ${predictedIsLate ? 'terlambat' : 'hadir tepat waktu'}`
+          checkoutNow
+            ? `${matchedStudent.name}, presensi pulang ${activeStudentSession.name} berhasil`
+            : `${matchedStudent.name}, presensi ${activeStudentSession.name} berhasil, ${predictedIsLate ? 'terlambat' : 'hadir tepat waktu'}`
         );
       }
       confetti({
@@ -775,9 +804,11 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
       });
       setStatusFeedback({
         type: 'success',
-        title: predictedIsLate
-          ? `Presensi Terlambat (${activeStudentSession.name})`
-          : `Presensi Berhasil (${activeStudentSession.name})`,
+        title: checkoutNow
+          ? `Presensi Pulang (${activeStudentSession.name})`
+          : predictedIsLate
+            ? `Presensi Terlambat (${activeStudentSession.name})`
+            : `Presensi Berhasil (${activeStudentSession.name})`,
         message: `${matchedStudent.name} (${instantTime} WIB) - Status: ${predictedStatus}`,
       });
 
@@ -806,6 +837,7 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
         if (res.success && (res.attendance || res.deduped)) {
           const finalStatus = res.attendance?.status || predictedStatus;
           const finalTimeIn = res.attendance?.timeIn || instantTime;
+          const finalIsCheckout = finalStatus === 'Pulang' || Boolean((res as any).isCheckout) || checkoutNow;
           optimisticAttendedRef.current.set(attendanceKey, {
             timeIn: finalTimeIn,
             status: finalStatus,
@@ -823,21 +855,24 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
                 : item
             )
           );
-          const serverLate = finalStatus === 'Terlambat';
+          const serverLate = !finalIsCheckout && finalStatus === 'Terlambat';
           setStatusFeedback({
             type: 'success',
-            title: serverLate
-              ? `Presensi Terlambat (${activeStudentSession.name})`
-              : `Presensi Berhasil (${activeStudentSession.name})`,
+            title: finalIsCheckout
+              ? `Presensi Pulang (${activeStudentSession.name})`
+              : serverLate
+                ? `Presensi Terlambat (${activeStudentSession.name})`
+                : `Presensi Berhasil (${activeStudentSession.name})`,
             message: `${matchedStudent.name} (${finalTimeIn} WIB) - Status: ${finalStatus}`,
           });
           void notifyFaceDatabaseChanged();
         } else {
           setOptimisticTodayItems((prev) => prev.filter((item) => item.id !== tempId));
+          const errIsCheckout = Boolean((res as any).isCheckout) || checkoutNow;
           if (res.duplicate) {
             optimisticAttendedRef.current.set(attendanceKey, {
               timeIn: instantTime,
-              status: 'Hadir',
+              status: errIsCheckout ? 'Pulang' : 'Hadir',
               recordedAt: Date.now(),
             });
           } else {
@@ -847,13 +882,19 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
             playErrorBeep();
             speakIndonesian(
               res.duplicate
-                ? `Presensi ganda ditolak, ${matchedStudent.name} sudah presensi pada sesi ini`
+                ? errIsCheckout
+                  ? `Presensi pulang ganda ditolak, ${matchedStudent.name} sudah presensi pulang pada sesi ini`
+                  : `Presensi ganda ditolak, ${matchedStudent.name} sudah presensi pada sesi ini`
                 : `Presensi ${matchedStudent.name} ditolak`
             );
           }
           setStatusFeedback({
             type: 'error',
-            title: res.duplicate ? 'Presensi Ganda Ditolak' : 'Presensi Ditolak',
+            title: res.duplicate
+              ? errIsCheckout
+                ? 'Presensi Pulang Ganda Ditolak'
+                : 'Presensi Ganda Ditolak'
+              : 'Presensi Ditolak',
             message: res.error || 'Gagal merekam presensi.',
           });
         }
@@ -873,7 +914,16 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
         inFlightStudentKeysRef.current.delete(attendanceKey);
       }
     },
-    [activeStudentSession, nextStudentSession, wibNowHhMm, sessionTodayAttendance, soundEnabled, notifyFaceDatabaseChanged]
+    [
+      activeStudentSession,
+      nextStudentSession,
+      wibNowHhMm,
+      isCheckoutMode,
+      settings?.checkOutTime,
+      sessionTodayAttendance,
+      soundEnabled,
+      notifyFaceDatabaseChanged,
+    ]
   );
 
   // Automatic Zero-Click Face Attendance: submits automatically after 2 consecutive recognized frames (~180ms)
@@ -1068,7 +1118,9 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
               {settings?.foundationAddress ? `${settings.foundationAddress} • ` : ''}Tahun Ajaran{' '}
               {settings?.academicYear} •{' '}
               {activeStudentSession
-                ? `Sesi: ${activeStudentSession.name} (${activeStudentSession.startTime}–${activeStudentSession.endTime} WIB • Batas ${activeStudentSession.lateCutoffTime} WIB)`
+                ? isCheckoutMode
+                  ? `Sesi Pulang: ${activeStudentSession.name} (${activeStudentSession.startTime}–${activeStudentSession.endTime} WIB • Tidak Dihitung Terlambat)`
+                  : `Sesi: ${activeStudentSession.name} (${activeStudentSession.startTime}–${activeStudentSession.endTime} WIB • Batas ${activeStudentSession.lateCutoffTime} WIB)`
                 : nextStudentSession
                   ? `Sesi Berikutnya: ${nextStudentSession.name} (${nextStudentSession.startTime} WIB)`
                   : 'Menunggu Jadwal Sesi Siswa'}
@@ -1102,19 +1154,63 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
         <div className="max-w-6xl mx-auto space-y-5">
           {/* Active Session Auto-Switch Status Card (Strict 24-Hour WIB & Per-Session Sheet Isolation) */}
           {activeStudentSession ? (
-            <div className="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div
+              className={`p-4 rounded-2xl border flex flex-wrap items-center justify-between gap-3 text-xs ${
+                isCheckoutMode
+                  ? 'bg-sky-50 dark:bg-sky-950/30 border-sky-200 dark:border-sky-800'
+                  : 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800'
+              }`}
+            >
               <div className="flex items-center gap-2.5">
-                <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse flex-shrink-0" />
+                <span
+                  className={`w-2.5 h-2.5 rounded-full animate-pulse flex-shrink-0 ${
+                    isCheckoutMode ? 'bg-sky-500' : 'bg-emerald-500'
+                  }`}
+                />
                 <div>
-                  <div className="font-black text-emerald-900 dark:text-emerald-200">
-                    Sesi Presensi Siswa Aktif: {activeStudentSession.name}
+                  <div
+                    className={`font-black ${
+                      isCheckoutMode
+                        ? 'text-sky-900 dark:text-sky-200'
+                        : 'text-emerald-900 dark:text-emerald-200'
+                    }`}
+                  >
+                    {isCheckoutMode
+                      ? `Sesi Pulang Siswa Aktif: ${activeStudentSession.name}`
+                      : `Sesi Presensi Siswa Aktif: ${activeStudentSession.name}`}
                   </div>
-                  <div className="text-[11px] text-emerald-700 dark:text-emerald-300">
-                    Jam Sesi: <strong>{activeStudentSession.startTime}–{activeStudentSession.endTime} WIB</strong> • Batas Tepat Waktu: <strong>{activeStudentSession.lateCutoffTime} WIB</strong>
+                  <div
+                    className={`text-[11px] ${
+                      isCheckoutMode
+                        ? 'text-sky-700 dark:text-sky-300'
+                        : 'text-emerald-700 dark:text-emerald-300'
+                    }`}
+                  >
+                    {isCheckoutMode ? (
+                      isOvertimeCheckout ? (
+                        <>
+                          Jadwal: <strong>{activeStudentSession.startTime}–{activeStudentSession.endTime} WIB</strong> • Masih di sekolah setelah batas waktu tetap dicatat <strong>Pulang</strong> (tidak dihitung terlambat)
+                        </>
+                      ) : (
+                        <>
+                          Jam Sesi Pulang: <strong>{activeStudentSession.startTime}–{activeStudentSession.endTime} WIB</strong> • Status scan otomatis <strong>Pulang</strong> (bukan Hadir/Terlambat)
+                        </>
+                      )
+                    ) : (
+                      <>
+                        Jam Sesi: <strong>{activeStudentSession.startTime}–{activeStudentSession.endTime} WIB</strong> • Batas Tepat Waktu: <strong>{activeStudentSession.lateCutoffTime} WIB</strong>
+                      </>
+                    )}
                   </div>
                 </div>
               </div>
-              <span className="px-2.5 py-1 rounded-lg bg-white/80 dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 font-mono text-[11px] font-bold text-emerald-800 dark:text-emerald-300">
+              <span
+                className={`px-2.5 py-1 rounded-lg bg-white/80 dark:bg-slate-900 border font-mono text-[11px] font-bold ${
+                  isCheckoutMode
+                    ? 'border-sky-200 dark:border-sky-800 text-sky-800 dark:text-sky-300'
+                    : 'border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300'
+                }`}
+              >
                 Sheet: {activeStudentSession.sheetName}
               </span>
             </div>
@@ -1696,6 +1792,8 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
                         className={`inline-block px-2 py-0.5 rounded-lg text-[10px] font-bold ${
                           item.status === 'Hadir'
                             ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                            : item.status === 'Pulang'
+                            ? 'bg-sky-100 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300'
                             : item.status === 'Terlambat'
                             ? 'bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
                             : 'bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
@@ -1800,7 +1898,7 @@ const ManualAttendanceModal: React.FC<{
     activeStudentSession?.id || studentSessions[0]?.id || ''
   );
   const [selectedDate, setSelectedDate] = useState<string>(() => getWibTodayStr());
-  const [status, setStatus] = useState<'Hadir' | 'Terlambat' | 'Izin' | 'Sakit' | 'Alpa'>('Izin');
+  const [status, setStatus] = useState<'Hadir' | 'Terlambat' | 'Pulang' | 'Izin' | 'Sakit' | 'Alpa'>('Izin');
   const [notes, setNotes] = useState('');
   const [photoDataUrl, setPhotoDataUrl] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -1937,8 +2035,8 @@ const ManualAttendanceModal: React.FC<{
 
           <div>
             <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Status Presensi</label>
-            <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
-              {(['Hadir', 'Terlambat', 'Izin', 'Sakit', 'Alpa'] as const).map((st) => (
+            <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+              {(['Hadir', 'Terlambat', 'Pulang', 'Izin', 'Sakit', 'Alpa'] as const).map((st) => (
                 <button
                   type="button"
                   key={st}

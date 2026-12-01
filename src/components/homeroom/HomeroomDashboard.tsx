@@ -61,6 +61,9 @@ function statusBadgeClass(status: StudentAttendanceStatus): string {
   if (status === 'Hadir') {
     return 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300';
   }
+  if (status === 'Pulang') {
+    return 'bg-sky-100 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300';
+  }
   if (status === 'Terlambat') {
     return 'bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300';
   }
@@ -81,6 +84,7 @@ function statusInitialBadge(status?: StudentAttendanceStatus): { text: string; c
     };
   }
   if (status === 'Hadir') return { text: 'H', cls: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300' };
+  if (status === 'Pulang') return { text: 'P', cls: 'bg-sky-100 text-sky-700 dark:bg-sky-950/70 dark:text-sky-300' };
   if (status === 'Terlambat') return { text: 'T', cls: 'bg-amber-100 text-amber-700 dark:bg-amber-950/70 dark:text-amber-300' };
   if (status === 'Izin') return { text: 'I', cls: 'bg-blue-100 text-blue-700 dark:bg-blue-950/70 dark:text-blue-300' };
   if (status === 'Sakit') return { text: 'S', cls: 'bg-purple-100 text-purple-700 dark:bg-purple-950/70 dark:text-purple-300' };

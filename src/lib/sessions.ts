@@ -101,9 +101,65 @@ export function sortSessions(sessions: AttendanceSession[]): AttendanceSession[]
   });
 }
 
+export function isCheckoutSessionName(name?: string | null): boolean {
+  return /pulang|kepulangan|check[\s_-]*out|checkout/i.test(String(name || ''));
+}
+
+export function isCheckoutSession(
+  session?: Pick<AttendanceSession, 'name' | 'sessionMode'> | null
+): boolean {
+  if (!session) return false;
+  if (session.sessionMode === 'checkOut') return true;
+  if (session.sessionMode === 'checkIn') return false;
+  return isCheckoutSessionName(session.name);
+}
+
+/**
+ * Determines whether scanning during a session represents Sesi Pulang (check-out),
+ * either because the session itself is a Pulang session OR because Admin's defaultCheckOutTime
+ * falls inside the session window and current time has reached/passed defaultCheckOutTime.
+ */
+export function isSessionInCheckoutMode(
+  session?: AttendanceSession | null,
+  defaultCheckOutTime?: string | null,
+  nowHhMm: string = getWibNowHhMm()
+): boolean {
+  if (!session) return false;
+  if (isCheckoutSession(session)) return true;
+  if (session.sessionMode === 'checkIn') return false;
+
+  const coStr = normalizeHhMm24(defaultCheckOutTime, '');
+  if (!coStr) return false;
+  const coMin = parseHhMmMinutes(coStr);
+  const nowMin = parseHhMmMinutes(nowHhMm);
+  const startMin = parseHhMmMinutes(session.startTime);
+  const endMin = parseHhMmMinutes(session.endTime);
+  if (coMin === null || nowMin === null || startMin === null || endMin === null) return false;
+
+  if (startMin <= endMin) {
+    return coMin >= startMin && coMin <= endMin && nowMin >= coMin;
+  }
+  if (!isHhMmInSessionWindow(coStr, session.startTime, session.endTime)) return false;
+  const relCo = (coMin - startMin + 1440) % 1440;
+  const relNow = (nowMin - startMin + 1440) % 1440;
+  return relNow >= relCo;
+}
+
+/**
+ * True when a checkout session is currently running past its scheduled endTime (still at school overtime).
+ */
+export function isOvertimeCheckoutSession(
+  session?: AttendanceSession | null,
+  nowHhMm: string = getWibNowHhMm()
+): boolean {
+  if (!session || !isCheckoutSession(session)) return false;
+  return !isHhMmInSessionWindow(nowHhMm, session.startTime, session.endTime);
+}
+
 /**
  * Resolves the currently active session for a given targetType ('student' | 'teacher')
- * based on 24-hour WIB time. Automatically transitions as time passes.
+ * based on 24-hour WIB time. Automatically transitions as time passes, and keeps Sesi Pulang
+ * available later the same day if students/teachers are still at school past endTime.
  */
 export function resolveActiveSessionForType(
   sessions: AttendanceSession[],
@@ -118,6 +174,33 @@ export function resolveActiveSessionForType(
       return s;
     }
   }
+
+  // Overtime checkout fallback: if Sesi Pulang already started earlier today and no later
+  // check-in session has started since its endTime, allow checkout instead of rejecting/late.
+  const nowMin = parseHhMmMinutes(nowHhMm);
+  if (nowMin === null) return null;
+
+  const checkoutCandidates = candidates
+    .filter((s) => {
+      if (!isCheckoutSession(s)) return false;
+      const stMin = parseHhMmMinutes(s.startTime);
+      const enMin = parseHhMmMinutes(s.endTime);
+      return stMin !== null && enMin !== null && stMin <= enMin && nowMin >= stMin;
+    })
+    .sort((a, b) => (parseHhMmMinutes(b.startTime) ?? 0) - (parseHhMmMinutes(a.startTime) ?? 0));
+
+  for (const coSes of checkoutCandidates) {
+    const coEndMin = parseHhMmMinutes(coSes.endTime) ?? 0;
+    const hasLaterCheckInStarted = candidates.some((other) => {
+      if (other.id === coSes.id || isCheckoutSession(other)) return false;
+      const othStart = parseHhMmMinutes(other.startTime);
+      return othStart !== null && othStart > coEndMin && othStart <= nowMin;
+    });
+    if (!hasLaterCheckInStarted) {
+      return coSes;
+    }
+  }
+
   return null;
 }
 
