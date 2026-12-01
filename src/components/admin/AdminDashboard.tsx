@@ -69,6 +69,8 @@ import {
   detectSingleFaceDescriptor,
   detectFaceDescriptorFromImage,
   parseCameraError,
+  isMobileCameraDevice,
+  resolveNextDesktopCameraDeviceId,
 } from '../../lib/faceDetection.ts';
 import { TableSkeleton } from '../common/Skeleton.tsx';
 import { ConfirmModal } from '../common/ConfirmModal.tsx';
@@ -1642,7 +1644,7 @@ const FaceDatabaseSection: React.FC<{
   );
   const [isCameraActive, setIsCameraActive] = useState<boolean>(false);
   const [isRequestingCamera, setIsRequestingCamera] = useState<boolean>(true);
-  const [cameraError, setCameraError] = useState<{ title: string; message: string } | null>(null);
+  const [cameraError, setCameraError] = useState<{ title: string; message: string; needsTapToRequest?: boolean } | null>(null);
   const [isCapturing, setIsCapturing] = useState<boolean>(false);
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [searchList, setSearchList] = useState<string>('');
@@ -1652,6 +1654,7 @@ const FaceDatabaseSection: React.FC<{
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
   const [mirrorPreview, setMirrorPreview] = useState<boolean>(true);
   const [needsPlayTap, setNeedsPlayTap] = useState<boolean>(false);
+  const [activeStream, setActiveStream] = useState<MediaStream | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const photoUploadRef = useRef<HTMLInputElement | null>(null);
@@ -1790,7 +1793,11 @@ const FaceDatabaseSection: React.FC<{
     };
   }, [isCameraActive]);
 
-  const startCamera = async (modeOverride?: 'user' | 'environment', fromUserGesture = false) => {
+  const startCamera = async (
+    modeOverride?: 'user' | 'environment',
+    fromUserGesture = false,
+    preferredDeviceId?: string
+  ) => {
     const targetMode = modeOverride || facingMode;
     cameraExpectedActiveRef.current = true;
     setMessage(null);
@@ -1802,17 +1809,19 @@ const FaceDatabaseSection: React.FC<{
       if (streamRef.current) {
         stopMediaStreamSafely(streamRef.current);
         streamRef.current = null;
+        setActiveStream(null);
       }
       if (!areFaceModelsLoaded()) {
         loadFaceDetectionModels().catch(() => {});
       }
       // Invoke getUserMedia synchronously in caller callstack to guarantee PWA/mobile permission prompt
-      const stream = await acquireCameraStream(targetMode, { fromUserGesture });
+      const stream = await acquireCameraStream(targetMode, { fromUserGesture, preferredDeviceId });
       if (!mountedRef.current || !cameraExpectedActiveRef.current) {
         stopMediaStreamSafely(stream);
         return;
       }
       streamRef.current = stream;
+      setActiveStream(stream);
       if (videoRef.current) {
         const attachRes = await attachStreamToVideo(videoRef.current, stream);
         if (!mountedRef.current || !cameraExpectedActiveRef.current) {
@@ -1830,9 +1839,12 @@ const FaceDatabaseSection: React.FC<{
       setIsRequestingCamera(false);
       setIsCameraActive(false);
       setNeedsPlayTap(false);
-      const parsed = parseCameraError(e);
+      setActiveStream(null);
+      const parsed = parseCameraError(e, { fromUserGesture });
       setCameraError(parsed);
-      setMessage({ type: 'error', text: `${parsed.title}: ${parsed.message}` });
+      if (!parsed.needsTapToRequest) {
+        setMessage({ type: 'error', text: `${parsed.title}: ${parsed.message}` });
+      }
     }
   };
 
@@ -1842,6 +1854,7 @@ const FaceDatabaseSection: React.FC<{
       stopMediaStreamSafely(streamRef.current);
       streamRef.current = null;
     }
+    setActiveStream(null);
     setIsRequestingCamera(false);
     setIsCameraActive(false);
     setNeedsPlayTap(false);
@@ -1851,9 +1864,14 @@ const FaceDatabaseSection: React.FC<{
     const nextMode = facingMode === 'user' ? 'environment' : 'user';
     setFacingMode(nextMode);
     setMirrorPreview(nextMode === 'user');
-    if (isCameraActive) {
+    if (!isCameraActive) return;
+    if (isMobileCameraDevice()) {
       void startCamera(nextMode, true);
+      return;
     }
+    void resolveNextDesktopCameraDeviceId(streamRef.current).then((nextDeviceId) => {
+      void startCamera(nextMode, true, nextDeviceId);
+    });
   };
 
   const saveDescriptorAndPortrait = async (
@@ -2194,12 +2212,25 @@ const FaceDatabaseSection: React.FC<{
             {isCameraActive && (
               <CameraPreviewStage
                 videoRef={videoRef}
+                stream={activeStream}
                 isActive={isCameraActive}
                 showGuideFrame
                 mirrorPreview={mirrorPreview}
                 needsPlayTap={needsPlayTap}
+                onNeedsPlayTapChange={setNeedsPlayTap}
                 onTapToPlay={() => {
-                  void videoRef.current?.play().then(() => setNeedsPlayTap(false)).catch(() => {});
+                  const vid = videoRef.current;
+                  const live = Boolean(streamRef.current?.getVideoTracks().some((t) => t.readyState === 'live'));
+                  if (!vid || !live) {
+                    void startCamera(facingModeRef.current, true);
+                    return;
+                  }
+                  vid.muted = true;
+                  vid.playsInline = true;
+                  void vid
+                    .play()
+                    .then(() => setNeedsPlayTap(false))
+                    .catch(() => void startCamera(facingModeRef.current, true));
                 }}
                 maxHeightClass="h-[50dvh] min-h-[340px] max-h-[540px] sm:h-[440px]"
               >
@@ -2252,8 +2283,16 @@ const FaceDatabaseSection: React.FC<{
                     : 'Nyalakan kamera untuk merekam wajah secara langsung atau upload foto wajah.'}
                 </p>
                 {cameraError && (
-                  <div className="p-3 rounded-xl bg-red-950/80 border border-red-800 text-left text-[11px] text-red-200 space-y-1">
-                    <div className="font-bold text-red-100">{cameraError.title}</div>
+                  <div
+                    className={`p-3 rounded-xl border text-left text-[11px] space-y-1 ${
+                      cameraError.needsTapToRequest
+                        ? 'bg-blue-950/80 border-blue-800 text-blue-200'
+                        : 'bg-red-950/80 border-red-800 text-red-200'
+                    }`}
+                  >
+                    <div className={`font-bold ${cameraError.needsTapToRequest ? 'text-blue-100' : 'text-red-100'}`}>
+                      {cameraError.title}
+                    </div>
                     <div>{cameraError.message}</div>
                   </div>
                 )}

@@ -22,6 +22,7 @@ import {
   Upload,
   Image as ImageIcon,
   Plus,
+  RefreshCw,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.tsx';
 import { useSync } from '../../context/SyncContext.tsx';
@@ -37,6 +38,15 @@ import { emitActionToast } from '../../lib/toast.ts';
 import { formatIndoDate } from '../../lib/homeroomRecap.ts';
 import { DriveImage } from '../common/DriveImage.tsx';
 import { ConfirmModal } from '../common/ConfirmModal.tsx';
+import { CameraPreviewStage } from '../common/CameraPreviewStage.tsx';
+import {
+  acquireCameraStream,
+  attachStreamToVideo,
+  stopMediaStreamSafely,
+  parseCameraError,
+  isMobileCameraDevice,
+  resolveNextDesktopCameraDeviceId,
+} from '../../lib/faceDetection.ts';
 
 interface GuestBookViewProps {
   onReturnToPortal?: () => void;
@@ -125,6 +135,22 @@ export const GuestBookView: React.FC<GuestBookViewProps> = ({
 
   const photoUploadInputRef = useRef<HTMLInputElement | null>(null);
   const photoCameraInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Live camera modal state for cross-device guest photo capture (Laptop, Android, iOS Safari/PWA)
+  const [showLiveCameraModal, setShowLiveCameraModal] = useState(false);
+  const [guestCamActive, setGuestCamActive] = useState(false);
+  const [guestCamRequesting, setGuestCamRequesting] = useState(false);
+  const [guestCamError, setGuestCamError] = useState<{ title: string; message: string } | null>(null);
+  const [guestCamFacingMode, setGuestCamFacingMode] = useState<'user' | 'environment'>(() =>
+    isMobileCameraDevice() ? 'environment' : 'user'
+  );
+  const [guestCamNeedsPlayTap, setGuestCamNeedsPlayTap] = useState(false);
+  const [guestCamStream, setGuestCamStream] = useState<MediaStream | null>(null);
+  const guestVideoRef = useRef<HTMLVideoElement | null>(null);
+  const guestStreamRef = useRef<MediaStream | null>(null);
+  const guestCamExpectedRef = useRef(false);
+  const guestCamFacingRef = useRef<'user' | 'environment'>(guestCamFacingMode);
+  guestCamFacingRef.current = guestCamFacingMode;
 
   // Signature pad state & refs
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -352,6 +378,132 @@ export const GuestBookView: React.FC<GuestBookViewProps> = ({
   const handleClearPhoto = () => {
     setPhotoDataUrl('');
     setPhotoLabel('');
+  };
+
+  const stopGuestLiveCamera = useCallback(() => {
+    guestCamExpectedRef.current = false;
+    if (guestStreamRef.current) {
+      stopMediaStreamSafely(guestStreamRef.current);
+      guestStreamRef.current = null;
+    }
+    setGuestCamStream(null);
+    setGuestCamActive(false);
+    setGuestCamRequesting(false);
+    setGuestCamNeedsPlayTap(false);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      stopGuestLiveCamera();
+    };
+  }, [stopGuestLiveCamera]);
+
+  const startGuestLiveCamera = async (
+    modeOverride?: 'user' | 'environment',
+    preferredDeviceId?: string
+  ) => {
+    const targetMode = modeOverride || guestCamFacingMode;
+    guestCamExpectedRef.current = true;
+    setShowLiveCameraModal(true);
+    setGuestCamError(null);
+    setGuestCamNeedsPlayTap(false);
+    setGuestCamActive(true);
+    setGuestCamRequesting(true);
+
+    try {
+      if (guestStreamRef.current) {
+        stopMediaStreamSafely(guestStreamRef.current);
+        guestStreamRef.current = null;
+        setGuestCamStream(null);
+      }
+      const stream = await acquireCameraStream(targetMode, {
+        fromUserGesture: true,
+        preferredDeviceId,
+      });
+      if (!guestCamExpectedRef.current) {
+        stopMediaStreamSafely(stream);
+        return;
+      }
+      guestStreamRef.current = stream;
+      setGuestCamStream(stream);
+      if (guestVideoRef.current) {
+        const attachRes = await attachStreamToVideo(guestVideoRef.current, stream);
+        if (!guestCamExpectedRef.current) {
+          stopMediaStreamSafely(stream);
+          return;
+        }
+        setGuestCamNeedsPlayTap(attachRes.needsUserTapToPlay);
+      }
+      setGuestCamRequesting(false);
+    } catch (err: any) {
+      if (err?.message === 'Camera request superseded') return;
+      guestCamExpectedRef.current = false;
+      setGuestCamRequesting(false);
+      setGuestCamActive(false);
+      setGuestCamStream(null);
+      setGuestCamNeedsPlayTap(false);
+      setGuestCamError(parseCameraError(err, { fromUserGesture: true }));
+    }
+  };
+
+  const handleOpenGuestCamera = () => {
+    const hasGetUserMedia =
+      typeof navigator !== 'undefined' &&
+      (Boolean(navigator.mediaDevices?.getUserMedia) ||
+        Boolean((navigator as unknown as { webkitGetUserMedia?: unknown }).webkitGetUserMedia));
+    if (!hasGetUserMedia) {
+      photoCameraInputRef.current?.click();
+      return;
+    }
+    void startGuestLiveCamera(guestCamFacingMode);
+  };
+
+  const handleSwitchGuestCamera = () => {
+    const nextMode = guestCamFacingMode === 'user' ? 'environment' : 'user';
+    setGuestCamFacingMode(nextMode);
+    if (!guestCamActive) return;
+    if (isMobileCameraDevice()) {
+      void startGuestLiveCamera(nextMode);
+      return;
+    }
+    void resolveNextDesktopCameraDeviceId(guestStreamRef.current).then((nextDeviceId) => {
+      void startGuestLiveCamera(nextMode, nextDeviceId);
+    });
+  };
+
+  const handleCaptureGuestFrame = () => {
+    const video = guestVideoRef.current;
+    if (!video || video.readyState < 2 || video.videoWidth === 0) {
+      setGuestCamError({
+        title: 'Kamera Belum Siap',
+        message: 'Tunggu hingga gambar kamera tampil jelas lalu ketuk Ambil Foto.',
+      });
+      return;
+    }
+    const maxDim = 960;
+    let targetW = video.videoWidth || 640;
+    let targetH = video.videoHeight || 480;
+    if (targetW > maxDim || targetH > maxDim) {
+      if (targetW >= targetH) {
+        targetH = Math.round((targetH * maxDim) / targetW);
+        targetW = maxDim;
+      } else {
+        targetW = Math.round((targetW * maxDim) / targetH);
+        targetH = maxDim;
+      }
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, targetW);
+    canvas.height = Math.max(1, targetH);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    setPhotoDataUrl(canvas.toDataURL('image/jpeg', 0.84));
+    setPhotoLabel(`kamera-tamu-${Date.now()}.jpg`);
+    stopGuestLiveCamera();
+    setShowLiveCameraModal(false);
   };
 
   const exportCleanSignatureDataUrl = (): string => {
@@ -703,7 +855,7 @@ export const GuestBookView: React.FC<GuestBookViewProps> = ({
               <button
                 type="button"
                 disabled={isSubmitting || isProcessingPhoto}
-                onClick={() => photoCameraInputRef.current?.click()}
+                onClick={handleOpenGuestCamera}
                 className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] rounded-xl bg-teal-50 hover:bg-teal-100 dark:bg-teal-950/50 dark:hover:bg-teal-900/50 text-teal-800 dark:text-teal-200 border border-teal-200 dark:border-teal-800 font-semibold whitespace-nowrap transition cursor-pointer disabled:opacity-50"
               >
                 <Camera className="w-3.5 h-3.5" />
@@ -1153,6 +1305,132 @@ export const GuestBookView: React.FC<GuestBookViewProps> = ({
         onCancel={() => setDeleteTarget(null)}
         onConfirm={handleConfirmDelete}
       />
+
+      {showLiveCameraModal && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-xs p-2 sm:p-4 animate-in fade-in">
+          <div className="w-full max-w-lg rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden animate-in zoom-in-95">
+            <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200 dark:border-slate-800">
+              <div className="flex items-center gap-2">
+                <Camera className="w-4 h-4 text-teal-600 dark:text-teal-400" />
+                <h4 className="text-sm font-bold text-slate-900 dark:text-white">Ambil Foto Tamu</h4>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  stopGuestLiveCamera();
+                  setShowLiveCameraModal(false);
+                }}
+                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                aria-label="Tutup kamera"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3">
+              <div className="relative rounded-2xl overflow-hidden bg-slate-950 border border-slate-800 min-h-[280px] flex items-center justify-center">
+                {guestCamActive ? (
+                  <CameraPreviewStage
+                    videoRef={guestVideoRef}
+                    stream={guestCamStream}
+                    isActive={guestCamActive}
+                    showGuideFrame={false}
+                    mirrorPreview={guestCamFacingMode === 'user'}
+                    needsPlayTap={guestCamNeedsPlayTap}
+                    onNeedsPlayTapChange={setGuestCamNeedsPlayTap}
+                    onTapToPlay={() => {
+                      const vid = guestVideoRef.current;
+                      const live = Boolean(guestStreamRef.current?.getVideoTracks().some((t) => t.readyState === 'live'));
+                      if (!vid || !live) {
+                        void startGuestLiveCamera(guestCamFacingRef.current);
+                        return;
+                      }
+                      vid.muted = true;
+                      vid.playsInline = true;
+                      void vid
+                        .play()
+                        .then(() => setGuestCamNeedsPlayTap(false))
+                        .catch(() => void startGuestLiveCamera(guestCamFacingRef.current));
+                    }}
+                    maxHeightClass="h-[46dvh] min-h-[280px] max-h-[420px]"
+                  >
+                    {guestCamRequesting && (
+                      <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-slate-950/75 p-4 text-center space-y-2">
+                        <Loader2 className="w-7 h-7 text-teal-400 animate-spin" />
+                        <p className="text-xs text-slate-200 font-semibold">Membuka kamera perangkat...</p>
+                      </div>
+                    )}
+                  </CameraPreviewStage>
+                ) : (
+                  <div className="p-5 text-center space-y-3 max-w-sm">
+                    <Camera className="w-9 h-9 text-teal-400 mx-auto" />
+                    {guestCamError && (
+                      <div className="p-3 rounded-xl bg-red-950/80 border border-red-800 text-left text-xs text-red-200 space-y-1">
+                        <div className="font-bold">{guestCamError.title}</div>
+                        <div>{guestCamError.message}</div>
+                      </div>
+                    )}
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void startGuestLiveCamera(guestCamFacingMode)}
+                        className="px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold cursor-pointer"
+                      >
+                        Izinkan &amp; Coba Lagi
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          stopGuestLiveCamera();
+                          setShowLiveCameraModal(false);
+                          photoCameraInputRef.current?.click();
+                        }}
+                        className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold cursor-pointer"
+                      >
+                        Gunakan Kamera Sistem / File
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={handleSwitchGuestCamera}
+                  disabled={guestCamRequesting}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Ganti Kamera</span>
+                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      stopGuestLiveCamera();
+                      setShowLiveCameraModal(false);
+                      photoCameraInputRef.current?.click();
+                    }}
+                    className="px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    Pilih File
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCaptureGuestFrame}
+                    disabled={!guestCamActive || guestCamRequesting}
+                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold shadow cursor-pointer disabled:opacity-50"
+                  >
+                    <Camera className="w-4 h-4" />
+                    <span>Ambil Foto</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

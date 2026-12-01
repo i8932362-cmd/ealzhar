@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { attachStreamToVideo } from '../../lib/faceDetection.ts';
 
 export interface CameraPreviewOrientationConfig {
   readonly mirrorHorizontal: boolean;
@@ -21,11 +22,13 @@ export function getCameraPreviewOrientation(mirrorPreview: boolean): CameraPrevi
 interface CameraPreviewStageProps {
   videoRef: React.RefObject<HTMLVideoElement | null>;
   canvasRef?: React.RefObject<HTMLCanvasElement | null>;
+  stream?: MediaStream | null;
   isActive: boolean;
   showGuideFrame?: boolean;
   mirrorPreview?: boolean;
   maxHeightClass?: string;
   needsPlayTap?: boolean;
+  onNeedsPlayTapChange?: (needsTap: boolean) => void;
   onTapToPlay?: () => void;
   onVideoDimensions?: (width: number, height: number) => void;
   children?: React.ReactNode;
@@ -34,11 +37,13 @@ interface CameraPreviewStageProps {
 export const CameraPreviewStage: React.FC<CameraPreviewStageProps> = ({
   videoRef,
   canvasRef,
+  stream,
   isActive,
   showGuideFrame = true,
   mirrorPreview = true,
   maxHeightClass = 'h-[56dvh] min-h-[340px] max-h-[600px] sm:h-[480px] lg:h-[560px]',
   needsPlayTap = false,
+  onNeedsPlayTapChange,
   onTapToPlay,
   onVideoDimensions,
   children,
@@ -46,6 +51,23 @@ export const CameraPreviewStage: React.FC<CameraPreviewStageProps> = ({
   const hostRef = useRef<HTMLDivElement | null>(null);
   const [hostSize, setHostSize] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
   const [videoDims, setVideoDims] = useState<{ width: number; height: number }>({ width: 1280, height: 720 });
+
+  const setCombinedVideoRef = useCallback(
+    (node: HTMLVideoElement | null) => {
+      (videoRef as React.MutableRefObject<HTMLVideoElement | null>).current = node;
+      if (node) {
+        node.setAttribute('playsinline', 'true');
+        node.setAttribute('webkit-playsinline', 'true');
+        node.setAttribute('autoplay', 'true');
+        node.setAttribute('muted', 'true');
+        node.playsInline = true;
+        node.muted = true;
+        node.defaultMuted = true;
+        node.autoplay = true;
+      }
+    },
+    [videoRef]
+  );
 
   useEffect(() => {
     const hostEl = hostRef.current;
@@ -88,6 +110,22 @@ export const CameraPreviewStage: React.FC<CameraPreviewStageProps> = ({
     setVideoDims((prev) => (prev.width === vw && prev.height === vh ? prev : { width: vw, height: vh }));
     onVideoDimensions?.(vw, vh);
   };
+
+  useEffect(() => {
+    if (!isActive || !stream) return;
+    const videoEl = videoRef.current;
+    if (!videoEl) return;
+    let cancelled = false;
+    attachStreamToVideo(videoEl, stream).then((res) => {
+      if (!cancelled) {
+        onNeedsPlayTapChange?.(res.needsUserTapToPlay);
+        syncVideoDimensions(videoEl);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isActive, stream, videoRef]);
 
   useEffect(() => {
     if (!isActive) return;
@@ -133,7 +171,7 @@ export const CameraPreviewStage: React.FC<CameraPreviewStageProps> = ({
       >
         {/* Raw video element kept untransformed by default (no mirroring) so orientation matches real life */}
         <video
-          ref={videoRef}
+          ref={setCombinedVideoRef}
           playsInline
           autoPlay
           muted

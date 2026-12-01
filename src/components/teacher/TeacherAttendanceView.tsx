@@ -38,6 +38,8 @@ import {
   detectSingleFaceDescriptor,
   findBestFaceMatch,
   parseCameraError,
+  isMobileCameraDevice,
+  resolveNextDesktopCameraDeviceId,
 } from '../../lib/faceDetection.ts';
 import {
   acquireAccurateLocation,
@@ -137,9 +139,10 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
   const [mirrorPreview, setMirrorPreview] = useState<boolean>(true);
   const [needsPlayTap, setNeedsPlayTap] = useState<boolean>(false);
+  const [activeStream, setActiveStream] = useState<MediaStream | null>(null);
   const mirrorPreviewRef = useRef<boolean>(true);
   mirrorPreviewRef.current = mirrorPreview;
-  const [cameraError, setCameraError] = useState<{ title: string; message: string } | null>(null);
+  const [cameraError, setCameraError] = useState<{ title: string; message: string; needsTapToRequest?: boolean } | null>(null);
   const [matchedTeacherInFrame, setMatchedTeacherInFrame] = useState<{ name: string; nip: string } | null>(null);
   const [hasFaceInFrame, setHasFaceInFrame] = useState<boolean>(false);
   const [earlyCheckoutAutoEnabled, setEarlyCheckoutAutoEnabled] = useState<boolean>(false);
@@ -754,7 +757,11 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
     animFrameRef.current = requestAnimationFrame(runFrame);
   };
 
-  const startCamera = async (modeOverride?: 'user' | 'environment', fromUserGesture = false) => {
+  const startCamera = async (
+    modeOverride?: 'user' | 'environment',
+    fromUserGesture = false,
+    preferredDeviceId?: string
+  ) => {
     const targetMode = modeOverride || facingMode;
     cameraExpectedActiveRef.current = true;
     setCameraError(null);
@@ -768,6 +775,7 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
       if (streamRef.current) {
         stopMediaStreamSafely(streamRef.current);
         streamRef.current = null;
+        setActiveStream(null);
       }
 
       if (!areFaceModelsLoaded()) {
@@ -779,12 +787,13 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
         setModelStatus('ready');
       }
 
-      const stream = await acquireCameraStream(targetMode, { fromUserGesture });
+      const stream = await acquireCameraStream(targetMode, { fromUserGesture, preferredDeviceId });
       if (!mountedRef.current || !cameraExpectedActiveRef.current) {
         stopMediaStreamSafely(stream);
         return;
       }
       streamRef.current = stream;
+      setActiveStream(stream);
       if (videoRef.current) {
         const attachRes = await attachStreamToVideo(videoRef.current, stream);
         if (!mountedRef.current || !cameraExpectedActiveRef.current) {
@@ -806,7 +815,8 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
       setIsCameraActive(false);
       setIsRequestingCamera(false);
       setNeedsPlayTap(false);
-      setCameraError(parseCameraError(err));
+      setActiveStream(null);
+      setCameraError(parseCameraError(err, { fromUserGesture }));
     }
   };
 
@@ -816,6 +826,7 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
       stopMediaStreamSafely(streamRef.current);
       streamRef.current = null;
     }
+    setActiveStream(null);
     if (animFrameRef.current) {
       cancelAnimationFrame(animFrameRef.current);
       animFrameRef.current = null;
@@ -831,9 +842,14 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
     const nextMode = facingMode === 'user' ? 'environment' : 'user';
     setFacingMode(nextMode);
     setMirrorPreview(nextMode === 'user');
-    if (isCameraActive) {
+    if (!isCameraActive) return;
+    if (isMobileCameraDevice()) {
       void startCamera(nextMode, true);
+      return;
     }
+    void resolveNextDesktopCameraDeviceId(streamRef.current).then((nextDeviceId) => {
+      void startCamera(nextMode, true, nextDeviceId);
+    });
   };
 
   const handleAttendanceSubmit = async (actionType: 'checkIn' | 'checkOut') => {
@@ -1221,12 +1237,25 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
                 <CameraPreviewStage
                   videoRef={videoRef}
                   canvasRef={canvasRef}
+                  stream={activeStream}
                   isActive={isCameraActive}
                   showGuideFrame
                   mirrorPreview={mirrorPreview}
                   needsPlayTap={needsPlayTap}
+                  onNeedsPlayTapChange={setNeedsPlayTap}
                   onTapToPlay={() => {
-                    void videoRef.current?.play().then(() => setNeedsPlayTap(false)).catch(() => {});
+                    const vid = videoRef.current;
+                    const live = Boolean(streamRef.current?.getVideoTracks().some((t) => t.readyState === 'live'));
+                    if (!vid || !live) {
+                      void startCamera(facingModeRef.current, true);
+                      return;
+                    }
+                    vid.muted = true;
+                    vid.playsInline = true;
+                    void vid
+                      .play()
+                      .then(() => setNeedsPlayTap(false))
+                      .catch(() => void startCamera(facingModeRef.current, true));
                   }}
                   maxHeightClass="h-[52dvh] min-h-[340px] max-h-[580px] sm:h-[460px] lg:h-[520px]"
                   onVideoDimensions={(w, h) => setVideoAspect(w / h)}
@@ -1307,8 +1336,16 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
                 </div>
 
                 {cameraError && (
-                  <div className="p-3 rounded-xl bg-red-950 border border-red-800 text-xs text-red-300 text-left space-y-1">
-                    <div className="font-bold text-red-200">{cameraError.title}</div>
+                  <div
+                    className={`p-3 rounded-xl border text-xs text-left space-y-1 ${
+                      cameraError.needsTapToRequest
+                        ? 'bg-indigo-950/80 border-indigo-700 text-indigo-200'
+                        : 'bg-red-950 border-red-800 text-red-300'
+                    }`}
+                  >
+                    <div className={`font-bold ${cameraError.needsTapToRequest ? 'text-indigo-100' : 'text-red-200'}`}>
+                      {cameraError.title}
+                    </div>
                     <div>{cameraError.message}</div>
                   </div>
                 )}

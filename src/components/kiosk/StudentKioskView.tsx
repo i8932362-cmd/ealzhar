@@ -34,6 +34,8 @@ import {
   detectFacesInVideo,
   findBestFaceMatch,
   parseCameraError,
+  isMobileCameraDevice,
+  resolveNextDesktopCameraDeviceId,
 } from '../../lib/faceDetection.ts';
 import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
 import { useHardwareBarcodeScanner } from '../../lib/barcodeListener.ts';
@@ -142,10 +144,11 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
   const [modelStatus, setModelStatus] = useState<'idle' | 'loading' | 'ready' | 'error'>(() =>
     areFaceModelsLoaded() ? 'ready' : 'idle'
   );
-  const [cameraError, setCameraError] = useState<{ title: string; message: string } | null>(null);
+  const [cameraError, setCameraError] = useState<{ title: string; message: string; needsTapToRequest?: boolean } | null>(null);
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
   const [mirrorPreview, setMirrorPreview] = useState<boolean>(true);
   const [needsPlayTap, setNeedsPlayTap] = useState<boolean>(false);
+  const [activeStream, setActiveStream] = useState<MediaStream | null>(null);
   const mirrorPreviewRef = useRef<boolean>(true);
   mirrorPreviewRef.current = mirrorPreview;
   const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
@@ -319,7 +322,11 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
     };
   }, [isCameraActive]);
 
-  const startCamera = async (modeOverride?: 'user' | 'environment', fromUserGesture = false) => {
+  const startCamera = async (
+    modeOverride?: 'user' | 'environment',
+    fromUserGesture = false,
+    preferredDeviceId?: string
+  ) => {
     const targetMode = modeOverride || facingMode;
     cameraExpectedActiveRef.current = true;
     setCameraError(null);
@@ -331,6 +338,7 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
       if (streamRef.current) {
         stopMediaStreamSafely(streamRef.current);
         streamRef.current = null;
+        setActiveStream(null);
       }
 
       if (!areFaceModelsLoaded()) {
@@ -342,12 +350,13 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
         setModelStatus('ready');
       }
 
-      const stream = await acquireCameraStream(targetMode, { fromUserGesture });
+      const stream = await acquireCameraStream(targetMode, { fromUserGesture, preferredDeviceId });
       if (!mountedRef.current || !cameraExpectedActiveRef.current) {
         stopMediaStreamSafely(stream);
         return;
       }
       streamRef.current = stream;
+      setActiveStream(stream);
 
       if (videoRef.current) {
         const attachRes = await attachStreamToVideo(videoRef.current, stream);
@@ -371,7 +380,8 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
       setIsRequestingCamera(false);
       setIsCameraActive(false);
       setNeedsPlayTap(false);
-      setCameraError(parseCameraError(err));
+      setActiveStream(null);
+      setCameraError(parseCameraError(err, { fromUserGesture }));
     }
   };
 
@@ -381,6 +391,7 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
       stopMediaStreamSafely(streamRef.current);
       streamRef.current = null;
     }
+    setActiveStream(null);
     if (animFrameRef.current) {
       cancelAnimationFrame(animFrameRef.current);
       animFrameRef.current = null;
@@ -396,9 +407,14 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
     const nextMode = facingMode === 'user' ? 'environment' : 'user';
     setFacingMode(nextMode);
     setMirrorPreview(nextMode === 'user');
-    if (isCameraActive) {
+    if (!isCameraActive) return;
+    if (isMobileCameraDevice()) {
       void startCamera(nextMode, true);
+      return;
     }
+    void resolveNextDesktopCameraDeviceId(streamRef.current).then((nextDeviceId) => {
+      void startCamera(nextMode, true, nextDeviceId);
+    });
   };
 
   const startDetectionLoop = () => {
@@ -1052,12 +1068,25 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
               <CameraPreviewStage
                 videoRef={videoRef}
                 canvasRef={canvasRef}
+                stream={activeStream}
                 isActive={isCameraActive}
                 showGuideFrame
                 mirrorPreview={mirrorPreview}
                 needsPlayTap={needsPlayTap}
+                onNeedsPlayTapChange={setNeedsPlayTap}
                 onTapToPlay={() => {
-                  void videoRef.current?.play().then(() => setNeedsPlayTap(false)).catch(() => {});
+                  const vid = videoRef.current;
+                  const live = Boolean(streamRef.current?.getVideoTracks().some((t) => t.readyState === 'live'));
+                  if (!vid || !live) {
+                    void startCamera(facingModeRef.current, true);
+                    return;
+                  }
+                  vid.muted = true;
+                  vid.playsInline = true;
+                  void vid
+                    .play()
+                    .then(() => setNeedsPlayTap(false))
+                    .catch(() => void startCamera(facingModeRef.current, true));
                 }}
                 maxHeightClass="h-[58dvh] min-h-[360px] max-h-[640px] sm:h-[500px] lg:h-[580px]"
                 onVideoDimensions={(w, h) => setVideoAspect(w / h)}
@@ -1096,8 +1125,18 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
                 </div>
 
                 {cameraError && (
-                  <div className="p-3.5 rounded-2xl bg-red-950/70 border border-red-800 text-left text-xs text-red-300 space-y-1">
-                    <div className="font-bold flex items-center gap-1.5 text-red-200">
+                  <div
+                    className={`p-3.5 rounded-2xl border text-left text-xs space-y-1 ${
+                      cameraError.needsTapToRequest
+                        ? 'bg-blue-950/70 border-blue-700 text-blue-200'
+                        : 'bg-red-950/70 border-red-800 text-red-300'
+                    }`}
+                  >
+                    <div
+                      className={`font-bold flex items-center gap-1.5 ${
+                        cameraError.needsTapToRequest ? 'text-blue-100' : 'text-red-200'
+                      }`}
+                    >
                       <AlertCircle className="w-4 h-4 flex-shrink-0" />
                       <span>{cameraError.title}</span>
                     </div>
