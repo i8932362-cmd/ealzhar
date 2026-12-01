@@ -52,8 +52,41 @@ let inFlightAcquire: Promise<MediaStream> | null = null;
 let lastStreamStoppedAt = 0;
 let acquireSequence = 0;
 
+const videoAttachQueue = new WeakMap<HTMLVideoElement, Promise<{ needsUserTapToPlay: boolean }>>();
+const videoAttachTargetStream = new WeakMap<HTMLVideoElement, MediaStream>();
+
 function delayMs(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export function isEmbeddedIframe(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
+export function isDeprioritizedCameraLabel(label: string): boolean {
+  if (!label) return false;
+  return /(\bir\b|infrared|depth|virtual|obs\b|snap\s?camera|manycam|camtwist|droidcam|iriun|desk\s?view|epoccam|\bndi\b|xsplit|splitcam|youcam|nvidia broadcast|windows hello)/i.test(
+    label
+  );
+}
+
+export function getStreamDeviceInfo(stream: MediaStream | null | undefined): {
+  deviceId?: string;
+  label?: string;
+} {
+  if (!stream) return {};
+  const track = stream.getVideoTracks?.()[0];
+  if (!track) return {};
+  const settings = track.getSettings?.() || {};
+  return {
+    deviceId: settings.deviceId || undefined,
+    label: track.label || undefined,
+  };
 }
 
 export async function queryCameraPermissionState(): Promise<'granted' | 'denied' | 'prompt' | 'unknown'> {
@@ -134,6 +167,58 @@ function requestLegacyOrModernUserMedia(constraints: MediaStreamConstraints): Pr
   return Promise.reject(new Error('Browser atau aplikasi ini tidak mendukung akses kamera atau halaman tidak dibuka melalui HTTPS.'));
 }
 
+function requestUserMediaWithTimeout(
+  constraints: MediaStreamConstraints,
+  timeoutMs: number,
+  isStale: () => boolean
+): Promise<MediaStream> {
+  let settled = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  const rawPromise = requestLegacyOrModernUserMedia(constraints);
+
+  // If the driver resolves AFTER a timeout or superseding request, stop the orphaned stream immediately
+  // so laptop webcam indicator LEDs do not stay locked on.
+  rawPromise.then(
+    (stream) => {
+      if (settled || isStale()) {
+        stopMediaStreamSafely(stream);
+      }
+    },
+    () => {}
+  );
+
+  return new Promise<MediaStream>((resolve, reject) => {
+    timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      const err = new Error('Kamera terlalu lama merespons permintaan akses.');
+      err.name = 'TimeoutError';
+      reject(err);
+    }, timeoutMs);
+
+    rawPromise.then(
+      (stream) => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        if (isStale()) {
+          stopMediaStreamSafely(stream);
+          reject(new DOMException('Camera request superseded', 'AbortError'));
+          return;
+        }
+        resolve(stream);
+      },
+      (err) => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
 function pickPreferredVideoDeviceIds(
   devices: MediaDeviceInfo[],
   preferredFacingMode: 'user' | 'environment',
@@ -143,27 +228,28 @@ function pickPreferredVideoDeviceIds(
   if (videoInputs.length === 0) return [];
 
   const isFrontLabel = (label: string) =>
-    /front|depan|user|facetime|selfie|integrated|webcam|hd camera|usb camera/i.test(label);
+    /front|depan|user|facetime|selfie|integrated|webcam|hd camera|usb camera|easycamera|truevision|wide vision|chicony|bison|realtek|uvc/i.test(
+      label
+    );
   const isBackLabel = (label: string) =>
     /back|rear|belakang|environment|trid|wide|main/i.test(label);
-  const isDeprioritizedLabel = (label: string) =>
-    /(\bir\b|infrared|virtual|obs|snap|manycam|camtwist|droidcam|iriun|desk view)/i.test(label);
 
-  const filtered = excludeDeviceId && videoInputs.length > 1
-    ? videoInputs.filter((d) => d.deviceId !== excludeDeviceId)
-    : videoInputs;
+  const filtered =
+    excludeDeviceId && videoInputs.length > 1
+      ? videoInputs.filter((d) => d.deviceId !== excludeDeviceId)
+      : videoInputs;
   const pool = filtered.length > 0 ? filtered : videoInputs;
 
   const scoreDevice = (d: MediaDeviceInfo): number => {
     const label = d.label || '';
-    let score = 10;
-    if (isDeprioritizedLabel(label)) score -= 8;
+    let score = 20;
+    if (isDeprioritizedCameraLabel(label)) score -= 80;
     if (preferredFacingMode === 'user') {
-      if (isFrontLabel(label)) score += 5;
-      if (isBackLabel(label)) score -= 3;
+      if (isFrontLabel(label)) score += 10;
+      if (isBackLabel(label)) score -= 4;
     } else {
-      if (isBackLabel(label)) score += 5;
-      if (isFrontLabel(label)) score -= 3;
+      if (isBackLabel(label)) score += 10;
+      if (isFrontLabel(label)) score -= 4;
     }
     return score;
   };
@@ -203,19 +289,251 @@ export async function resolveNextDesktopCameraDeviceId(
   return devices[nextIdx]?.deviceId;
 }
 
+function isStreamTrackLive(stream: MediaStream | null | undefined): boolean {
+  if (!stream) return false;
+  const tracks = stream.getVideoTracks?.() || [];
+  return tracks.some((t) => t.readyState === 'live');
+}
+
 /**
- * Universal, serialized cross-device & installed-PWA camera stream acquisition.
- * Invokes the first getUserMedia() synchronously in the caller's callstack when idle
- * or when triggered from a user gesture so Safari/iOS/Android immediately display the permission prompt.
+ * Universal, serialized cross-device, laptop & installed-PWA camera stream acquisition.
+ * - On mobile (iOS/Android), invokes the first getUserMedia() synchronously in the caller's callstack
+ *   so browser/PWA user activation is preserved.
+ * - On laptops/desktops, gives OS webcam drivers a short hardware-release cooldown after track.stop(),
+ *   avoids IR/virtual camera traps, avoids restrictive facingMode constraints when unnecessary, and applies
+ *   timeouts so getUserMedia() never stalls UI indefinitely.
  */
 export function acquireCameraStream(
   preferredFacingMode: 'user' | 'environment' = 'user',
   options?: { fromUserGesture?: boolean; preferredDeviceId?: string }
 ): Promise<MediaStream> {
   const mySeq = ++acquireSequence;
+  const isStale = () => mySeq !== acquireSequence;
+  const mobile = isMobileCameraDevice();
 
-  const runAcquireSync = (): Promise<MediaStream> => {
-    // Stop any lingering previous camera stream synchronously before requesting a new one
+  const isPermissionFatal = (err: any) => {
+    const n = err?.name || '';
+    return n === 'NotAllowedError' || n === 'PermissionDeniedError' || n === 'SecurityError';
+  };
+
+  const registerAndReturn = (stream: MediaStream): MediaStream => {
+    if (isStale()) {
+      stopMediaStreamSafely(stream);
+      throw new DOMException('Camera request superseded', 'AbortError');
+    }
+    if (!isStreamTrackLive(stream)) {
+      stopMediaStreamSafely(stream);
+      const err = new Error('Track video kamera tidak aktif.');
+      err.name = 'AbortError';
+      throw err;
+    }
+    currentActiveStream = stream;
+    stream.getVideoTracks().forEach((track) => {
+      track.addEventListener('ended', () => {
+        if (currentActiveStream === stream) {
+          currentActiveStream = null;
+          lastStreamStoppedAt = Date.now();
+        }
+      });
+    });
+    return stream;
+  };
+
+  const tryEnumerateFallback = async (
+    lastErrorRef: { current: any },
+    excludeDeviceId?: string
+  ): Promise<MediaStream | null> => {
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.enumerateDevices) {
+      return null;
+    }
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    const candidateIds = pickPreferredVideoDeviceIds(devices, preferredFacingMode, excludeDeviceId);
+    for (const deviceId of candidateIds) {
+      if (isStale()) {
+        throw new DOMException('Camera request superseded', 'AbortError');
+      }
+      try {
+        const stream = await requestUserMediaWithTimeout(
+          {
+            video: { deviceId: { exact: deviceId } },
+            audio: false,
+          },
+          7000,
+          isStale
+        );
+        return registerAndReturn(stream);
+      } catch (err: any) {
+        lastErrorRef.current = err;
+        if (isStale() || isPermissionFatal(err)) {
+          throw err;
+        }
+      }
+    }
+    return null;
+  };
+
+  const runAcquireDesktop = async (): Promise<MediaStream> => {
+    stopMediaStreamSafely();
+
+    // Give Windows DirectShow/MediaFoundation & macOS AVCapture time to finish closing prior track handle
+    const sinceStop = Date.now() - lastStreamStoppedAt;
+    if (lastStreamStoppedAt > 0 && sinceStop < 260) {
+      await delayMs(260 - sinceStop);
+      if (isStale()) throw new DOMException('Camera request superseded', 'AbortError');
+    }
+
+    const permState = await queryCameraPermissionState();
+    if (isStale()) throw new DOMException('Camera request superseded', 'AbortError');
+
+    const firstTimeoutMs = permState === 'granted' ? 8000 : 18000;
+    const devices = await listVideoInputDevices();
+    if (isStale()) throw new DOMException('Camera request superseded', 'AbortError');
+
+    const hasLabels = devices.some((d) => Boolean(d.label));
+    if (hasLabels && devices.length === 0) {
+      const notFoundErr = new Error('Tidak ada kamera yang terdeteksi pada laptop/perangkat ini.');
+      notFoundErr.name = 'NotFoundError';
+      throw notFoundErr;
+    }
+
+    const desktopAttempts: MediaStreamConstraints[] = [];
+
+    if (options?.preferredDeviceId) {
+      desktopAttempts.push(
+        {
+          video: {
+            deviceId: { exact: options.preferredDeviceId },
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+          },
+          audio: false,
+        },
+        {
+          video: { deviceId: { exact: options.preferredDeviceId } },
+          audio: false,
+        }
+      );
+    } else {
+      // If permission is already granted and we see an IR/Virtual camera alongside a real webcam, try the real webcam first
+      const rankedIds = hasLabels ? pickPreferredVideoDeviceIds(devices, preferredFacingMode) : [];
+      const hasDeprioritized = devices.some((d) => isDeprioritizedCameraLabel(d.label));
+      const bestNonDeprioritized = rankedIds.find((id) => {
+        const info = devices.find((d) => d.deviceId === id);
+        return info && !isDeprioritizedCameraLabel(info.label);
+      });
+
+      if (hasLabels && hasDeprioritized && bestNonDeprioritized) {
+        desktopAttempts.push(
+          {
+            video: {
+              deviceId: { exact: bestNonDeprioritized },
+              width: { ideal: 1280 },
+              height: { ideal: 720 },
+            },
+            audio: false,
+          },
+          {
+            video: { deviceId: { exact: bestNonDeprioritized } },
+            audio: false,
+          }
+        );
+      }
+
+      // Standard laptop/desktop constraints WITHOUT restrictive facingMode that confuses many USB/integrated webcams
+      desktopAttempts.push(
+        {
+          video: { width: { ideal: 1280 }, height: { ideal: 720 } },
+          audio: false,
+        },
+        {
+          video: { width: { ideal: 640 }, height: { ideal: 480 } },
+          audio: false,
+        },
+        {
+          video: true,
+          audio: false,
+        }
+      );
+    }
+
+    const lastErrorRef = { current: null as any };
+
+    for (let idx = 0; idx < desktopAttempts.length; idx++) {
+      if (isStale()) throw new DOMException('Camera request superseded', 'AbortError');
+      const timeoutMs = idx === 0 ? firstTimeoutMs : 6500;
+      try {
+        const candidate = await requestUserMediaWithTimeout(desktopAttempts[idx], timeoutMs, isStale);
+
+        // If desktop opened an IR / Virtual camera when user didn't pick it explicitly, try switching to real RGB camera now that labels are unlocked
+        const trackLabel = candidate.getVideoTracks?.()[0]?.label || '';
+        const candidateDeviceId = candidate.getVideoTracks?.()[0]?.getSettings?.().deviceId;
+        if (!options?.preferredDeviceId && isDeprioritizedCameraLabel(trackLabel)) {
+          const allNow = await listVideoInputDevices();
+          const realWebcam = allNow.find(
+            (d) => d.deviceId !== candidateDeviceId && d.label && !isDeprioritizedCameraLabel(d.label)
+          );
+          if (realWebcam) {
+            stopMediaStreamSafely(candidate);
+            await delayMs(180);
+            try {
+              const realStream = await requestUserMediaWithTimeout(
+                { video: { deviceId: { exact: realWebcam.deviceId } }, audio: false },
+                7000,
+                isStale
+              );
+              return registerAndReturn(realStream);
+            } catch (realErr: any) {
+              if (isStale() || isPermissionFatal(realErr)) throw realErr;
+              // If real webcam failed, continue trying remaining candidates/fallbacks below
+              lastErrorRef.current = realErr;
+            }
+          }
+        }
+
+        return registerAndReturn(candidate);
+      } catch (err: any) {
+        lastErrorRef.current = err;
+        if (isStale() || isPermissionFatal(err)) {
+          throw err;
+        }
+      }
+    }
+
+    try {
+      const enumStream = await tryEnumerateFallback(lastErrorRef);
+      if (enumStream) return enumStream;
+    } catch (enumErr: any) {
+      if (isStale() || isPermissionFatal(enumErr)) throw enumErr;
+    }
+
+    // Brief driver cooldown & clean final retry for NotReadableError / TrackStartError / AbortError / TimeoutError
+    const errName = lastErrorRef.current?.name || '';
+    if (
+      errName === 'NotReadableError' ||
+      errName === 'TrackStartError' ||
+      errName === 'AbortError' ||
+      errName === 'TimeoutError' ||
+      errName === 'OverconstrainedError'
+    ) {
+      await delayMs(500);
+      if (isStale()) throw new DOMException('Camera request superseded', 'AbortError');
+      try {
+        const retryStream = await requestUserMediaWithTimeout(
+          { video: true, audio: false },
+          7000,
+          isStale
+        );
+        return registerAndReturn(retryStream);
+      } catch (retryErr: any) {
+        lastErrorRef.current = retryErr;
+        if (isStale() || isPermissionFatal(retryErr)) throw retryErr;
+      }
+    }
+
+    throw lastErrorRef.current || new Error('Gagal membuka kamera pada perangkat ini.');
+  };
+
+  const runAcquireMobileSync = (): Promise<MediaStream> => {
     stopMediaStreamSafely();
 
     const attempts: MediaStreamConstraints[] = options?.preferredDeviceId
@@ -242,7 +560,6 @@ export function acquireCameraStream(
           },
         ]
       : [
-          // Attempt 1: Wide 16:9 HD stream with preferred facing mode
           {
             video: {
               facingMode: { ideal: preferredFacingMode },
@@ -251,7 +568,6 @@ export function acquireCameraStream(
             },
             audio: false,
           },
-          // Attempt 2: Ideal facing mode + light 480p resolution fallback
           {
             video: {
               facingMode: { ideal: preferredFacingMode },
@@ -260,7 +576,6 @@ export function acquireCameraStream(
             },
             audio: false,
           },
-          // Attempt 3: Only ideal facingMode without resolution constraints (best for iOS Safari / older webcams)
           {
             video: {
               facingMode: { ideal: preferredFacingMode },
@@ -269,114 +584,64 @@ export function acquireCameraStream(
           },
         ];
 
-    const isPermissionFatal = (err: any) => {
-      const n = err?.name || '';
-      return n === 'NotAllowedError' || n === 'PermissionDeniedError' || n === 'SecurityError';
-    };
-
-    const registerAndReturn = (stream: MediaStream): MediaStream => {
-      if (mySeq !== acquireSequence) {
-        stopMediaStreamSafely(stream);
-        throw new DOMException('Camera request superseded', 'AbortError');
-      }
-      currentActiveStream = stream;
-      stream.getVideoTracks().forEach((track) => {
-        track.addEventListener('ended', () => {
-          if (currentActiveStream === stream) {
-            currentActiveStream = null;
-            lastStreamStoppedAt = Date.now();
-          }
-        });
-      });
-      return stream;
-    };
-
-    // Kick off Attempt 1 IMMEDIATELY in this synchronous tick to preserve browser user activation!
-    const firstAttemptPromise = requestLegacyOrModernUserMedia(attempts[0]);
+    // Kick off Attempt 1 IMMEDIATELY in this synchronous tick to preserve iOS/Android user activation!
+    const firstAttemptPromise = requestUserMediaWithTimeout(attempts[0], 16000, isStale);
 
     return (async () => {
-      let lastError: any = null;
+      const lastErrorRef = { current: null as any };
       try {
         const firstStream = await firstAttemptPromise;
         return registerAndReturn(firstStream);
       } catch (err: any) {
-        lastError = err;
-        if (mySeq !== acquireSequence || isPermissionFatal(err)) {
+        lastErrorRef.current = err;
+        if (isStale() || isPermissionFatal(err)) {
           throw err;
         }
       }
 
       for (const constraints of attempts.slice(1)) {
-        if (mySeq !== acquireSequence) {
+        if (isStale()) {
           throw new DOMException('Camera request superseded', 'AbortError');
         }
         try {
-          const stream = await requestLegacyOrModernUserMedia(constraints);
+          const stream = await requestUserMediaWithTimeout(constraints, 7000, isStale);
           return registerAndReturn(stream);
         } catch (err: any) {
-          lastError = err;
-          if (mySeq !== acquireSequence || isPermissionFatal(err)) {
+          lastErrorRef.current = err;
+          if (isStale() || isPermissionFatal(err)) {
             throw err;
           }
         }
       }
 
-      // Attempt 4: Explicit deviceId fallback (helps on iPad/Android WebAPK/Windows IR/USB webcams)
-      const tryEnumerateFallback = async (): Promise<MediaStream | null> => {
-        if (typeof navigator === 'undefined' || !navigator.mediaDevices?.enumerateDevices) {
-          return null;
-        }
-        const devices = await navigator.mediaDevices.enumerateDevices();
-        const candidateIds = pickPreferredVideoDeviceIds(devices, preferredFacingMode);
-        for (const deviceId of candidateIds) {
-          if (mySeq !== acquireSequence) {
-            throw new DOMException('Camera request superseded', 'AbortError');
-          }
-          try {
-            const stream = await requestLegacyOrModernUserMedia({
-              video: { deviceId: { exact: deviceId } },
-              audio: false,
-            });
-            return registerAndReturn(stream);
-          } catch (err: any) {
-            lastError = err;
-            if (mySeq !== acquireSequence || isPermissionFatal(err)) {
-              throw err;
-            }
-          }
-        }
-        return null;
-      };
-
       try {
-        const enumStream = await tryEnumerateFallback();
+        const enumStream = await tryEnumerateFallback(lastErrorRef);
         if (enumStream) return enumStream;
       } catch (enumErr: any) {
-        if (mySeq !== acquireSequence || isPermissionFatal(enumErr)) throw enumErr;
+        if (isStale() || isPermissionFatal(enumErr)) throw enumErr;
       }
 
-      // Attempt 5: Universal basic video fallback (no facingMode, no resolution constraints)
       try {
-        const stream = await requestLegacyOrModernUserMedia({ video: true, audio: false });
+        const stream = await requestUserMediaWithTimeout({ video: true, audio: false }, 7000, isStale);
         return registerAndReturn(stream);
       } catch (err: any) {
-        lastError = err;
-        if (mySeq !== acquireSequence || isPermissionFatal(err)) {
+        lastErrorRef.current = err;
+        if (isStale() || isPermissionFatal(err)) {
           throw err;
         }
       }
 
-      // Attempt 6: Transient hardware-release retry after brief cooldown (handles mobile/iOS camera daemon delay)
-      const errName = lastError?.name || '';
+      const errName = lastErrorRef.current?.name || '';
       if (
         errName === 'NotReadableError' ||
         errName === 'TrackStartError' ||
         errName === 'AbortError' ||
+        errName === 'TimeoutError' ||
         errName === 'OverconstrainedError' ||
         lastStreamStoppedAt > 0
       ) {
         await delayMs(450);
-        if (mySeq !== acquireSequence) {
+        if (isStale()) {
           throw new DOMException('Camera request superseded', 'AbortError');
         }
         for (const retryConstraints of [
@@ -384,31 +649,34 @@ export function acquireCameraStream(
           { video: true, audio: false },
         ] as MediaStreamConstraints[]) {
           try {
-            const stream = await requestLegacyOrModernUserMedia(retryConstraints);
+            const stream = await requestUserMediaWithTimeout(retryConstraints, 7000, isStale);
             return registerAndReturn(stream);
           } catch (retryErr: any) {
-            lastError = retryErr;
-            if (mySeq !== acquireSequence || isPermissionFatal(retryErr)) {
+            lastErrorRef.current = retryErr;
+            if (isStale() || isPermissionFatal(retryErr)) {
               throw retryErr;
             }
           }
         }
         try {
-          const enumRetryStream = await tryEnumerateFallback();
+          const enumRetryStream = await tryEnumerateFallback(lastErrorRef);
           if (enumRetryStream) return enumRetryStream;
         } catch (enumRetryErr: any) {
-          if (mySeq !== acquireSequence || isPermissionFatal(enumRetryErr)) throw enumRetryErr;
+          if (isStale() || isPermissionFatal(enumRetryErr)) throw enumRetryErr;
         }
       }
 
-      throw lastError || new Error('Gagal membuka kamera pada perangkat ini.');
+      throw lastErrorRef.current || new Error('Gagal membuka kamera pada perangkat ini.');
     })();
   };
 
-  const nextAcquire =
-    options?.fromUserGesture || !inFlightAcquire
-      ? runAcquireSync()
-      : inFlightAcquire.then(() => runAcquireSync(), () => runAcquireSync());
+  const nextAcquire = !mobile
+    ? inFlightAcquire
+      ? Promise.race([inFlightAcquire.catch(() => undefined), delayMs(1200)]).then(() => runAcquireDesktop())
+      : runAcquireDesktop()
+    : options?.fromUserGesture || !inFlightAcquire
+      ? runAcquireMobileSync()
+      : inFlightAcquire.then(() => runAcquireMobileSync(), () => runAcquireMobileSync());
 
   const tracked = nextAcquire.finally(() => {
     if (inFlightAcquire === tracked) {
@@ -420,74 +688,111 @@ export function acquireCameraStream(
 }
 
 /**
- * Safely attach a MediaStream to an HTMLVideoElement across iOS Safari/Chrome/PWA, Android, and Desktop.
- * Calls play() immediately after binding srcObject so iOS WebKit does not lose user activation or stall loadedmetadata.
+ * Safely attach a MediaStream to an HTMLVideoElement across Laptops, iOS Safari/Chrome/PWA, and Android.
+ * Serializes concurrent attachments on the same <video> element via WeakMap so duplicate React hooks
+ * never cause AbortError ("play() request was interrupted by a new load request").
  */
 export async function attachStreamToVideo(
   video: HTMLVideoElement,
   stream: MediaStream
 ): Promise<{ needsUserTapToPlay: boolean }> {
-  video.setAttribute('playsinline', 'true');
-  video.setAttribute('webkit-playsinline', 'true');
-  video.setAttribute('autoplay', 'true');
-  video.setAttribute('muted', 'true');
-  video.playsInline = true;
-  video.muted = true;
-  video.defaultMuted = true;
-  video.autoplay = true;
-
-  if (video.srcObject !== stream) {
-    // Resetting null first when swapping streams prevents black frozen frames on iOS Safari
-    if (video.srcObject) {
-      try {
-        video.srcObject = null;
-      } catch {
-        // Ignore cleanup errors
-      }
-    }
-    video.srcObject = stream;
+  // Already attached, live, and playing smoothly
+  if (
+    video.srcObject === stream &&
+    !video.paused &&
+    !video.ended &&
+    video.readyState >= 2 &&
+    video.videoWidth > 0
+  ) {
+    return { needsUserTapToPlay: false };
   }
 
-  let needsUserTapToPlay = false;
-  try {
-    await video.play();
-  } catch (err: any) {
-    const errName = err?.name || '';
-    if (errName === 'NotAllowedError') {
-      needsUserTapToPlay = true;
-    } else if (errName === 'AbortError') {
-      await delayMs(80);
-      try {
-        await video.play();
-      } catch (retryErr: any) {
-        if (retryErr?.name === 'NotAllowedError') {
-          needsUserTapToPlay = true;
+  // Dedupe concurrent requests for the exact same (video, stream)
+  const existingQueue = videoAttachQueue.get(video);
+  const existingTarget = videoAttachTargetStream.get(video);
+  if (existingQueue && existingTarget === stream) {
+    return existingQueue;
+  }
+
+  const runAttach = async (): Promise<{ needsUserTapToPlay: boolean }> => {
+    video.setAttribute('playsinline', 'true');
+    video.setAttribute('webkit-playsinline', 'true');
+    video.setAttribute('autoplay', 'true');
+    video.setAttribute('muted', 'true');
+    video.playsInline = true;
+    video.muted = true;
+    video.defaultMuted = true;
+    video.autoplay = true;
+
+    if (video.srcObject !== stream) {
+      if (video.srcObject) {
+        try {
+          video.srcObject = null;
+        } catch {
+          // Ignore cleanup errors
+        }
+      }
+      video.srcObject = stream;
+    }
+
+    let needsUserTapToPlay = false;
+    try {
+      await video.play();
+    } catch (err: any) {
+      const errName = err?.name || '';
+      if (errName === 'NotAllowedError') {
+        needsUserTapToPlay = true;
+      } else if (errName === 'AbortError') {
+        await delayMs(90);
+        if (video.srcObject === stream) {
+          try {
+            await video.play();
+          } catch (retryErr: any) {
+            if (retryErr?.name === 'NotAllowedError') {
+              needsUserTapToPlay = true;
+            }
+          }
         }
       }
     }
-  }
 
-  // Wait briefly for initial frame dimensions if stream is live and playback succeeded
-  if (!needsUserTapToPlay && (video.readyState < 1 || video.videoWidth === 0)) {
-    await new Promise<void>((resolve) => {
-      let settled = false;
-      const done = () => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        video.removeEventListener('loadedmetadata', done);
-        video.removeEventListener('canplay', done);
-        video.removeEventListener('playing', done);
-        resolve();
-      };
-      const timer = setTimeout(done, 800);
-      video.addEventListener('loadedmetadata', done, { once: true });
-      video.addEventListener('canplay', done, { once: true });
-      video.addEventListener('playing', done, { once: true });
+    // Wait briefly for initial frame dimensions so canvas/UI aspect syncs reliably on laptop webcams
+    if (!needsUserTapToPlay && (video.readyState < 1 || video.videoWidth === 0)) {
+      await new Promise<void>((resolve) => {
+        let settled = false;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          video.removeEventListener('loadedmetadata', done);
+          video.removeEventListener('canplay', done);
+          video.removeEventListener('playing', done);
+          resolve();
+        };
+        const timer = setTimeout(done, 1100);
+        video.addEventListener('loadedmetadata', done, { once: true });
+        video.addEventListener('canplay', done, { once: true });
+        video.addEventListener('playing', done, { once: true });
+      });
+    }
+
+    return { needsUserTapToPlay };
+  };
+
+  const chained = (existingQueue ? existingQueue.catch(() => ({ needsUserTapToPlay: false })) : Promise.resolve())
+    .then(() => runAttach())
+    .finally(() => {
+      if (videoAttachQueue.get(video) === chained) {
+        videoAttachQueue.delete(video);
+      }
+      if (videoAttachTargetStream.get(video) === stream) {
+        videoAttachTargetStream.delete(video);
+      }
     });
-  }
 
-  return { needsUserTapToPlay };
+  videoAttachTargetStream.set(video, stream);
+  videoAttachQueue.set(video, chained);
+  return chained;
 }
 
 /**
@@ -670,11 +975,11 @@ export function findBestFaceMatch(
   return bestMatch;
 }
 
-// Camera error interpreter with device- & installed-PWA-specific guidance
+// Camera error interpreter with laptop-, mobile-, iframe-, & installed-PWA-specific guidance
 export function parseCameraError(
   err: any,
   opts?: { fromUserGesture?: boolean }
-): { title: string; message: string; needsTapToRequest?: boolean } {
+): { title: string; message: string; needsTapToRequest?: boolean; isBlockedInIframe?: boolean } {
   if (typeof window !== 'undefined' && !window.isSecureContext && window.location.hostname !== 'localhost') {
     return {
       title: 'Kamera Membutuhkan HTTPS',
@@ -685,16 +990,43 @@ export function parseCameraError(
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent.toLowerCase() : '';
   const isIOS = /iphone|ipad|ipod/.test(ua) || (ua.includes('macintosh') && typeof navigator !== 'undefined' && navigator.maxTouchPoints > 1);
   const isAndroid = /android/.test(ua);
+  const isMobile = isIOS || isAndroid;
   const isInAppBrowser = /whatsapp|instagram|fbav|fban|line\/|bytedance|tiktok|wv\)/.test(ua);
   const standalone = isStandalonePWA();
+  const inIframe = isEmbeddedIframe();
   const name = err?.name || '';
+  const rawMessage = String(err?.message || '');
 
-  if (isInAppBrowser && (name === 'NotAllowedError' || name === 'SecurityError' || String(err?.message || '').includes('tidak mendukung'))) {
+  if (isInAppBrowser && (name === 'NotAllowedError' || name === 'SecurityError' || rawMessage.includes('tidak mendukung'))) {
     return {
       title: 'Buka di Safari / Chrome',
       message: isIOS
         ? 'Browser dalam aplikasi (WhatsApp/Instagram) membatasi kamera. Ketuk ikon kompas / menu "Buka di Safari" agar kamera berjalan.'
         : 'Browser dalam aplikasi membatasi kamera. Ketuk menu titik tiga (⋮) > "Buka di Chrome" / browser utama.',
+    };
+  }
+
+  if (
+    inIframe &&
+    (name === 'NotAllowedError' ||
+      name === 'PermissionDeniedError' ||
+      name === 'SecurityError' ||
+      /permissions policy|feature policy|disallowed/i.test(rawMessage))
+  ) {
+    return {
+      title: 'Kamera Dibatasi Frame Preview',
+      message:
+        'Halaman sedang dibuka di dalam frame/preview tersemat yang memblokir izin kamera. Klik tombol "Buka di Tab Baru" agar browser laptop/HP dapat mengaktifkan webcam.',
+      isBlockedInIframe: true,
+    };
+  }
+
+  if (name === 'TimeoutError') {
+    return {
+      title: 'Kamera Terlalu Lama Merespons',
+      message: isMobile
+        ? 'Kamera perangkat tidak merespons tepat waktu. Tutup aplikasi kamera lain lalu ketuk Coba Lagi.'
+        : 'Driver webcam laptop tidak merespons tepat waktu. Pastikan tidak ada Zoom/Google Meet/Teams/OBS yang memakai kamera, lalu klik Coba Lagi atau pilih kamera lain.',
     };
   }
 
@@ -734,6 +1066,13 @@ export function parseCameraError(
           'Klik tombol menu (⋮) di pojok kanan atas jendela aplikasi terinstal > Info Situs / Izin > ubah Kamera ke "Izinkan", lalu klik Coba Lagi.',
       };
     }
+    if (!isMobile) {
+      return {
+        title: 'Izin Kamera Laptop Ditolak / Terblokir',
+        message:
+          'Klik ikon kamera/gembok di sebelah kiri address bar browser laptop Anda dan ubah Kamera ke "Izinkan (Allow)". Pastikan juga Privasi Kamera Windows (Settings > Privacy & security > Camera) atau macOS (System Settings > Privacy & Security > Camera) aktif untuk browser.',
+      };
+    }
     return {
       title: 'Izin Kamera Ditolak',
       message: 'Harap izinkan akses kamera pada ikon gembok/pengaturan browser lalu tekan Izinkan & Coba Lagi.',
@@ -742,24 +1081,28 @@ export function parseCameraError(
   if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
     return {
       title: 'Kamera Tidak Ditemukan',
-      message: 'Tidak ada perangkat kamera yang terdeteksi atau terhubung pada perangkat ini.',
+      message: isMobile
+        ? 'Tidak ada perangkat kamera yang terdeteksi pada perangkat ini.'
+        : 'Webcam laptop/PC tidak terdeteksi. Pastikan tombol/switch privasi webcam di keyboard/bezel laptop tidak mati dan kabel webcam USB terpasang.',
     };
   }
   if (name === 'NotReadableError' || name === 'TrackStartError' || name === 'AbortError') {
     return {
       title: 'Kamera Sedang Digunakan',
-      message: 'Kamera sedang dipakai oleh aplikasi, tab, atau jendela lain. Tutup aplikasi tersebut lalu tekan Coba Lagi.',
+      message: isMobile
+        ? 'Kamera sedang dipakai oleh aplikasi atau tab lain. Tutup aplikasi tersebut lalu ketuk Coba Lagi.'
+        : 'Webcam laptop sedang dipakai oleh aplikasi lain (Zoom, Google Meet, Microsoft Teams, OBS, atau tab browser lain) atau terblokir Privasi Kamera OS. Tutup aplikasi tersebut lalu klik Coba Lagi.',
     };
   }
   if (name === 'OverconstrainedError') {
     return {
-      title: 'Resolusi Kamera Tidak Didukung',
-      message: 'Coba ganti kamera depan/belakang atau tekan Coba Lagi.',
+      title: 'Kamera / Resolusi Tidak Cocok',
+      message: 'Driver webcam tidak cocok dengan resolusi default. Klik Coba Lagi atau ganti pilihan kamera.',
     };
   }
 
   return {
     title: 'Gagal Mengakses Kamera',
-    message: err?.message || 'Terjadi kesalahan saat memulai video kamera. Silakan tekan Coba Lagi.',
+    message: rawMessage || 'Terjadi kesalahan saat memulai video kamera. Silakan tekan Coba Lagi.',
   };
 }

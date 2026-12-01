@@ -370,7 +370,7 @@ export async function gasPost<T = any>(
 }
 
 // ============================================================================
-// 3-SECOND BATCH QUEUE FOR CONSECUTIVE STUDENT SCANS + OFFLINE FALLBACK
+// MILLISECOND MICRO-BATCH QUEUE FOR CONSECUTIVE STUDENT SCANS + OFFLINE FALLBACK
 // ============================================================================
 
 export interface QueuedStudentScan {
@@ -383,15 +383,63 @@ export interface QueuedStudentScan {
 }
 
 interface PendingBatchEntry {
+  key: string;
   scan: QueuedStudentScan;
-  resolve: (res: ApiResponse<any>) => void;
-  reject: (err: Error) => void;
+  waiters: Array<{
+    resolve: (res: ApiResponse<any>) => void;
+    reject: (err: Error) => void;
+  }>;
 }
 
 let batchBuffer: PendingBatchEntry[] = [];
 let batchTimer: number | null = null;
 let isFlushingBatch = false;
-const BATCH_INTERVAL_MS = 3000;
+
+// Fast millisecond micro-batch window: coalesces simultaneous scans without noticeable delay
+const BATCH_INTERVAL_MS = 120;
+const BATCH_DRAIN_MS = 45;
+
+// Prevents duplicate overlapping scans for the same student in the same session while queued or flushing
+const activeBatchEntryByKey = new Map<string, PendingBatchEntry>();
+const activeBatchPromiseByKey = new Map<string, Promise<ApiResponse<any>>>();
+
+function getBatchStudentKey(scan: Pick<QueuedStudentScan, 'sessionId' | 'studentId' | 'barcodeCard'>): string {
+  const ses = String(scan.sessionId || 'ACTIVE').trim();
+  const idPart = String(scan.studentId || scan.barcodeCard || '').trim().toLowerCase();
+  return `${ses}::${idPart}`;
+}
+
+function settleBatchEntry(entry: PendingBatchEntry, res: ApiResponse<any>): void {
+  if (activeBatchEntryByKey.get(entry.key) === entry) {
+    activeBatchEntryByKey.delete(entry.key);
+  }
+  activeBatchPromiseByKey.delete(entry.key);
+  for (const w of entry.waiters) {
+    w.resolve(res);
+  }
+}
+
+function rejectBatchEntry(entry: PendingBatchEntry, err: Error): void {
+  if (activeBatchEntryByKey.get(entry.key) === entry) {
+    activeBatchEntryByKey.delete(entry.key);
+  }
+  activeBatchPromiseByKey.delete(entry.key);
+  for (const w of entry.waiters) {
+    w.reject(err);
+  }
+}
+
+function scheduleBatchFlush(delayMs: number): void {
+  if (typeof window === 'undefined') {
+    void flushStudentScanBatch();
+    return;
+  }
+  if (batchTimer) return;
+  batchTimer = window.setTimeout(() => {
+    batchTimer = null;
+    void flushStudentScanBatch();
+  }, delayMs);
+}
 
 async function flushStudentScanBatch(): Promise<void> {
   if (batchTimer && typeof window !== 'undefined') {
@@ -404,6 +452,12 @@ async function flushStudentScanBatch(): Promise<void> {
   batchBuffer = [];
   isFlushingBatch = true;
 
+  for (const entry of entries) {
+    if (activeBatchEntryByKey.get(entry.key) === entry) {
+      activeBatchEntryByKey.delete(entry.key);
+    }
+  }
+
   // If offline at flush time, persist to IndexedDB
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     for (const entry of entries) {
@@ -413,13 +467,16 @@ async function flushStudentScanBatch(): Promise<void> {
         payload: entry.scan as unknown as Record<string, unknown>,
         createdAt: new Date().toISOString(),
       });
-      entry.resolve({
+      settleBatchEntry(entry, {
         success: true,
         offline: true,
         message: 'Disimpan di antrian offline (otomatis terkirim saat online).',
       });
     }
     isFlushingBatch = false;
+    if (batchBuffer.length > 0) {
+      scheduleBatchFlush(BATCH_DRAIN_MS);
+    }
     return;
   }
 
@@ -434,7 +491,7 @@ async function flushStudentScanBatch(): Promise<void> {
       const matched =
         resultsList.find((r: any) => r.clientScanId === entry.scan.clientScanId) ||
         resultsList[i] || { success: res.success, error: res.error };
-      entry.resolve(matched);
+      settleBatchEntry(entry, matched);
     }
   } catch (err: any) {
     // On network interruption, fall back cleanly to IndexedDB offline queue
@@ -447,28 +504,35 @@ async function flushStudentScanBatch(): Promise<void> {
           payload: entry.scan as unknown as Record<string, unknown>,
           createdAt: new Date().toISOString(),
         });
-        entry.resolve({
+        settleBatchEntry(entry, {
           success: true,
           offline: true,
           message: 'Koneksi terputus: Disimpan di antrian offline.',
         });
       }
     } else {
+      const errObj = err instanceof Error ? err : new Error(String(err));
       for (const entry of entries) {
-        entry.reject(err instanceof Error ? err : new Error(String(err)));
+        rejectBatchEntry(entry, errObj);
       }
     }
   } finally {
     isFlushingBatch = false;
-    if (batchBuffer.length > 0 && typeof window !== 'undefined' && !batchTimer) {
-      batchTimer = window.setTimeout(() => {
-        void flushStudentScanBatch();
-      }, BATCH_INTERVAL_MS);
+    if (batchBuffer.length > 0) {
+      scheduleBatchFlush(BATCH_DRAIN_MS);
     }
   }
 }
 
 export async function queueStudentScanBatch(scan: Omit<QueuedStudentScan, 'clientScanId'>): Promise<ApiResponse<any>> {
+  const key = getBatchStudentKey(scan);
+
+  // Coalesce identical student-session scan if already queued or currently saving in flight
+  const existingPromise = activeBatchPromiseByKey.get(key);
+  if (existingPromise) {
+    return existingPromise;
+  }
+
   const fullScan: QueuedStudentScan = {
     ...scan,
     clientScanId: `scan-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -488,16 +552,30 @@ export async function queueStudentScanBatch(scan: Omit<QueuedStudentScan, 'clien
     };
   }
 
-  emitSaveState('saving', 'Mengantrekan batch (maks 3 detik)...');
+  emitSaveState('saving', 'Memproses presensi...');
 
-  return new Promise<ApiResponse<any>>((resolve, reject) => {
-    batchBuffer.push({ scan: fullScan, resolve, reject });
-    if (typeof window !== 'undefined' && !batchTimer) {
-      batchTimer = window.setTimeout(() => {
-        void flushStudentScanBatch();
-      }, BATCH_INTERVAL_MS);
+  const promise = new Promise<ApiResponse<any>>((resolve, reject) => {
+    const existingBuffered = activeBatchEntryByKey.get(key);
+    if (existingBuffered) {
+      existingBuffered.waiters.push({ resolve, reject });
+      return;
+    }
+
+    const entry: PendingBatchEntry = {
+      key,
+      scan: fullScan,
+      waiters: [{ resolve, reject }],
+    };
+    activeBatchEntryByKey.set(key, entry);
+    batchBuffer.push(entry);
+
+    if (!isFlushingBatch) {
+      scheduleBatchFlush(BATCH_INTERVAL_MS);
     }
   });
+
+  activeBatchPromiseByKey.set(key, promise);
+  return promise;
 }
 
 if (typeof window !== 'undefined') {

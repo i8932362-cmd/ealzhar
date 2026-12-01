@@ -27,6 +27,8 @@ import { TeacherAttendance, SchoolLocation, Teacher } from '../../types/index.ts
 import { gasGet, gasPost, getWibTodayStr } from '../../lib/api.ts';
 import { formatWibTime24, getNextUpcomingSessionForType, sortSessions } from '../../lib/sessions.ts';
 import { CameraPreviewStage } from '../common/CameraPreviewStage.tsx';
+import { PermitPhotoCapture } from '../common/PermitPhotoCapture.tsx';
+import { DriveImage } from '../common/DriveImage.tsx';
 import {
   loadFaceDetectionModels,
   areFaceModelsLoaded,
@@ -40,6 +42,8 @@ import {
   parseCameraError,
   isMobileCameraDevice,
   resolveNextDesktopCameraDeviceId,
+  listVideoInputDevices,
+  getStreamDeviceInfo,
 } from '../../lib/faceDetection.ts';
 import {
   acquireAccurateLocation,
@@ -140,9 +144,16 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
   const [mirrorPreview, setMirrorPreview] = useState<boolean>(true);
   const [needsPlayTap, setNeedsPlayTap] = useState<boolean>(false);
   const [activeStream, setActiveStream] = useState<MediaStream | null>(null);
+  const [videoDevices, setVideoDevices] = useState<MediaDeviceInfo[]>([]);
+  const [activeDeviceId, setActiveDeviceId] = useState<string>('');
   const mirrorPreviewRef = useRef<boolean>(true);
   mirrorPreviewRef.current = mirrorPreview;
-  const [cameraError, setCameraError] = useState<{ title: string; message: string; needsTapToRequest?: boolean } | null>(null);
+  const [cameraError, setCameraError] = useState<{
+    title: string;
+    message: string;
+    needsTapToRequest?: boolean;
+    isBlockedInIframe?: boolean;
+  } | null>(null);
   const [matchedTeacherInFrame, setMatchedTeacherInFrame] = useState<{ name: string; nip: string } | null>(null);
   const [hasFaceInFrame, setHasFaceInFrame] = useState<boolean>(false);
   const [earlyCheckoutAutoEnabled, setEarlyCheckoutAutoEnabled] = useState<boolean>(false);
@@ -209,10 +220,17 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
   const [permitType, setPermitType] = useState<'Izin' | 'Sakit'>('Izin');
   const [permitNotes, setPermitNotes] = useState<string>('');
   const [permitSessionId, setPermitSessionId] = useState<string>('');
+  const [permitPhotoDataUrl, setPermitPhotoDataUrl] = useState<string>('');
+  const [permitError, setPermitError] = useState<string | null>(null);
+  const [previewPermitPhoto, setPreviewPermitPhoto] = useState<{ src: string; title: string } | null>(null);
 
   useEffect(() => {
     if (showPermitModal) {
       setPermitSessionId(activeTeacherSession?.id || teacherSessions[0]?.id || '');
+      setPermitError(null);
+    } else {
+      setPermitPhotoDataUrl('');
+      setPermitError(null);
     }
   }, [showPermitModal, activeTeacherSession?.id, teacherSessions]);
 
@@ -403,19 +421,6 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
       stopCamera();
     };
   }, []);
-
-  useEffect(() => {
-    if (!isCameraActive || !streamRef.current || !videoRef.current) return;
-    let cancelled = false;
-    attachStreamToVideo(videoRef.current, streamRef.current).then((attachRes) => {
-      if (!cancelled && mountedRef.current) {
-        setNeedsPlayTap(attachRes.needsUserTapToPlay);
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [isCameraActive]);
 
   // Submit Check-In or Check-Out (NO photo captured or saved — stores only nama & nip on server)
   const submitAttendanceDirect = useCallback(
@@ -794,6 +799,10 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
       }
       streamRef.current = stream;
       setActiveStream(stream);
+      setActiveDeviceId(getStreamDeviceInfo(stream).deviceId || '');
+      void listVideoInputDevices().then((devs) => {
+        if (mountedRef.current) setVideoDevices(devs);
+      });
       if (videoRef.current) {
         const attachRes = await attachStreamToVideo(videoRef.current, stream);
         if (!mountedRef.current || !cameraExpectedActiveRef.current) {
@@ -858,6 +867,12 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
 
   const handleSavePermit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!permitPhotoDataUrl) {
+      setPermitError(`Pengajuan ${permitType} wajib dilengkapi foto bukti/surat izin.`);
+      playErrorBeep();
+      return;
+    }
+    setPermitError(null);
     setIsSubmitting(true);
     try {
       const res = await gasPost('teacherAttendance', {
@@ -870,24 +885,24 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
         userId: user?.id,
         permitType,
         notes: permitNotes,
+        photoBase64: permitPhotoDataUrl,
       });
 
       if (res.success) {
         playSuccessChime();
         setShowPermitModal(false);
         setPermitNotes('');
-        setFeedback({ type: 'success', message: `Pengajuan ${permitType} berhasil disimpan.` });
+        setPermitPhotoDataUrl('');
+        setFeedback({ type: 'success', message: `Pengajuan ${permitType} dan foto bukti berhasil disimpan.` });
         await notifyFaceDatabaseChanged();
         await loadTeacherHistory();
       } else {
         playErrorBeep();
-        setShowPermitModal(false);
-        setFeedback({ type: 'error', message: res.error || 'Gagal mengajukan izin.' });
+        setPermitError(res.error || 'Gagal mengajukan izin.');
       }
     } catch (err: any) {
       playErrorBeep();
-      setShowPermitModal(false);
-      setFeedback({ type: 'error', message: err?.message || 'Gagal mengajukan izin.' });
+      setPermitError(err?.message || 'Gagal mengajukan izin.');
     } finally {
       setIsSubmitting(false);
     }
@@ -1337,7 +1352,7 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
 
                 {cameraError && (
                   <div
-                    className={`p-3 rounded-xl border text-xs text-left space-y-1 ${
+                    className={`p-3 rounded-xl border text-xs text-left space-y-2 ${
                       cameraError.needsTapToRequest
                         ? 'bg-indigo-950/80 border-indigo-700 text-indigo-200'
                         : 'bg-red-950 border-red-800 text-red-300'
@@ -1347,6 +1362,16 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
                       {cameraError.title}
                     </div>
                     <div>{cameraError.message}</div>
+                    {cameraError.isBlockedInIframe && typeof window !== 'undefined' && (
+                      <a
+                        href={window.location.href}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white font-bold text-[11px] transition"
+                      >
+                        Buka di Tab Browser Baru
+                      </a>
+                    )}
                   </div>
                 )}
 
@@ -1370,6 +1395,26 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
                   />
                   {modelStatus === 'ready' ? 'AI Wajah Siap • Auto Presensi Aktif' : 'Menyiapkan AI...'}
                 </span>
+                {videoDevices.length > 1 && (
+                  <select
+                    aria-label="Pilih kamera laptop/perangkat"
+                    value={activeDeviceId}
+                    onChange={(e) => {
+                      const chosenId = e.target.value;
+                      if (chosenId) {
+                        void startCamera(facingModeRef.current, true, chosenId);
+                      }
+                    }}
+                    className="max-w-[190px] px-2.5 py-1.5 rounded-xl bg-slate-800 text-white text-xs font-semibold border border-slate-700 focus:outline-none"
+                    title="Pilih kamera aktif (Berguna jika laptop punya lebih dari 1 kamera)"
+                  >
+                    {videoDevices.map((dev, idx) => (
+                      <option key={dev.deviceId} value={dev.deviceId}>
+                        {dev.label || `Kamera ${idx + 1}`}
+                      </option>
+                    ))}
+                  </select>
+                )}
                 <button
                   type="button"
                   onClick={() => setMirrorPreview((v) => !v)}
@@ -1780,6 +1825,35 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
                       {item.notes}
                     </div>
                   )}
+                  {(item.photoUrl || item.photoFileId) && (
+                    <div className="pt-1">
+                      <span
+                        role="button"
+                        tabIndex={0}
+                        onClick={(ev) => {
+                          ev.stopPropagation();
+                          setPreviewPermitPhoto({
+                            src: item.photoUrl || `gas-photo://${item.photoFileId}`,
+                            title: `${item.status} • ${formatIndoShort(item.date)}`,
+                          });
+                        }}
+                        onKeyDown={(ev) => {
+                          if (ev.key === 'Enter' || ev.key === ' ') {
+                            ev.preventDefault();
+                            ev.stopPropagation();
+                            setPreviewPermitPhoto({
+                              src: item.photoUrl || `gas-photo://${item.photoFileId}`,
+                              title: `${item.status} • ${formatIndoShort(item.date)}`,
+                            });
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 text-[10px] font-bold hover:underline cursor-pointer"
+                      >
+                        <Camera className="w-3 h-3" />
+                        <span>Lihat Foto Bukti</span>
+                      </span>
+                    </div>
+                  )}
                 </button>
               ))
             )}
@@ -1792,8 +1866,14 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
           <div className="w-full max-w-md max-h-[92dvh] overflow-y-auto rounded-3xl bg-white dark:bg-slate-900 p-5 sm:p-8 shadow-2xl border border-slate-200 dark:border-slate-800 animate-in zoom-in-95">
             <h3 className="text-base font-bold text-slate-900 dark:text-white">Pengajuan Izin / Sakit Guru</h3>
             <p className="text-xs text-slate-500 mb-4">
-              Pengajuan akan langsung tercatat ke Sheet sesi guru yang dipilih dengan nama & NIP Anda.
+              Pengajuan tercatat ke Sheet sesi guru yang dipilih dan wajib dilengkapi foto bukti untuk diperiksa Kepala Sekolah.
             </p>
+
+            {permitError && (
+              <div className="mb-4 p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-xs text-red-700 dark:text-red-300">
+                {permitError}
+              </div>
+            )}
 
             <form onSubmit={handleSavePermit} className="space-y-4">
               {teacherSessions.length > 0 && (
@@ -1858,6 +1938,19 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
                 />
               </div>
 
+              <PermitPhotoCapture
+                value={permitPhotoDataUrl}
+                onChange={(val) => {
+                  setPermitPhotoDataUrl(val);
+                  if (val) setPermitError(null);
+                }}
+                required
+                label={permitType === 'Sakit' ? 'Foto Surat Dokter / Bukti Sakit' : 'Foto Surat Izin / Bukti Pendukung'}
+                helperText="Wajib ambil kamera atau unggah foto bukti agar pengajuan dapat dilihat Kepala Sekolah."
+                disabled={isSubmitting}
+                accent="indigo"
+              />
+
               <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
                 <button
                   type="button"
@@ -1868,13 +1961,41 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
                 </button>
                 <button
                   type="submit"
-                  disabled={isSubmitting}
-                  className="px-5 py-2 text-xs font-semibold rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white shadow"
+                  disabled={isSubmitting || !permitPhotoDataUrl}
+                  className="px-5 py-2 text-xs font-semibold rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white shadow disabled:opacity-50"
                 >
                   {isSubmitting ? 'Mengirim...' : 'Kirim Pengajuan'}
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {previewPermitPhoto && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4"
+          onClick={() => setPreviewPermitPhoto(null)}
+        >
+          <div
+            className="w-full max-w-lg rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 shadow-2xl space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <div className="text-sm font-bold text-slate-900 dark:text-white">{previewPermitPhoto.title}</div>
+              <button
+                type="button"
+                onClick={() => setPreviewPermitPhoto(null)}
+                className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+              >
+                Tutup
+              </button>
+            </div>
+            <DriveImage
+              src={previewPermitPhoto.src}
+              alt={previewPermitPhoto.title}
+              className="w-full max-h-[70vh] object-contain rounded-2xl bg-slate-100 dark:bg-slate-800"
+            />
           </div>
         </div>
       )}

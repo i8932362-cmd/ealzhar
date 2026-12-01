@@ -116,14 +116,20 @@ export const CameraPreviewStage: React.FC<CameraPreviewStageProps> = ({
     const videoEl = videoRef.current;
     if (!videoEl) return;
     let cancelled = false;
+    let dimCheckTimer: ReturnType<typeof setTimeout> | null = null;
     attachStreamToVideo(videoEl, stream).then((res) => {
-      if (!cancelled) {
-        onNeedsPlayTapChange?.(res.needsUserTapToPlay);
-        syncVideoDimensions(videoEl);
+      if (cancelled) return;
+      onNeedsPlayTapChange?.(res.needsUserTapToPlay);
+      syncVideoDimensions(videoEl);
+      if (videoEl.videoWidth === 0) {
+        dimCheckTimer = setTimeout(() => {
+          if (!cancelled) syncVideoDimensions(videoEl);
+        }, 380);
       }
     });
     return () => {
       cancelled = true;
+      if (dimCheckTimer) clearTimeout(dimCheckTimer);
     };
   }, [isActive, stream, videoRef]);
 
@@ -162,7 +168,7 @@ export const CameraPreviewStage: React.FC<CameraPreviewStageProps> = ({
   return (
     <div
       ref={hostRef}
-      className={`relative w-full ${maxHeightClass} flex items-center justify-center overflow-hidden rounded-2xl bg-slate-950`}
+      className={`relative w-full min-h-[240px] ${maxHeightClass} flex items-center justify-center overflow-hidden rounded-2xl bg-slate-950`}
     >
       {/* Centered aspect-locked stage keeping video and AI canvas overlay pixel-synced */}
       <div

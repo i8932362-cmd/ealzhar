@@ -24,6 +24,7 @@ import { useSync } from '../../context/SyncContext.tsx';
 import { queueStudentScanBatch, postWithOfflineFallback } from '../../lib/api.ts';
 import { formatWibTime24, getNextUpcomingSessionForType, sortSessions } from '../../lib/sessions.ts';
 import { CameraPreviewStage } from '../common/CameraPreviewStage.tsx';
+import { PermitPhotoCapture } from '../common/PermitPhotoCapture.tsx';
 import {
   loadFaceDetectionModels,
   areFaceModelsLoaded,
@@ -36,6 +37,8 @@ import {
   parseCameraError,
   isMobileCameraDevice,
   resolveNextDesktopCameraDeviceId,
+  listVideoInputDevices,
+  getStreamDeviceInfo,
 } from '../../lib/faceDetection.ts';
 import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
 import { useHardwareBarcodeScanner } from '../../lib/barcodeListener.ts';
@@ -144,11 +147,18 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
   const [modelStatus, setModelStatus] = useState<'idle' | 'loading' | 'ready' | 'error'>(() =>
     areFaceModelsLoaded() ? 'ready' : 'idle'
   );
-  const [cameraError, setCameraError] = useState<{ title: string; message: string; needsTapToRequest?: boolean } | null>(null);
+  const [cameraError, setCameraError] = useState<{
+    title: string;
+    message: string;
+    needsTapToRequest?: boolean;
+    isBlockedInIframe?: boolean;
+  } | null>(null);
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
   const [mirrorPreview, setMirrorPreview] = useState<boolean>(true);
   const [needsPlayTap, setNeedsPlayTap] = useState<boolean>(false);
   const [activeStream, setActiveStream] = useState<MediaStream | null>(null);
+  const [videoDevices, setVideoDevices] = useState<MediaDeviceInfo[]>([]);
+  const [activeDeviceId, setActiveDeviceId] = useState<string>('');
   const mirrorPreviewRef = useRef<boolean>(true);
   mirrorPreviewRef.current = mirrorPreview;
   const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
@@ -179,6 +189,8 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
   const lastCameraBarcodeRef = useRef<{ code: string; at: number }>({ code: '', at: 0 });
   const faceStableFramesRef = useRef<Map<string, number>>(new Map());
   const autoFaceAttemptRef = useRef<Map<string, number>>(new Map());
+  const inFlightStudentKeysRef = useRef<Set<string>>(new Set());
+  const optimisticAttendedRef = useRef<Map<string, { timeIn: string; status: string; recordedAt: number }>>(new Map());
   const handleScanCardRef = useRef<(code: string, fromCamera?: boolean) => Promise<void>>(async () => {});
 
   const studentFaceTemplates = useMemo(() => {
@@ -309,19 +321,6 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
     }
   }, [showManualModal, showToiletModal]);
 
-  useEffect(() => {
-    if (!isCameraActive || !streamRef.current || !videoRef.current) return;
-    let cancelled = false;
-    attachStreamToVideo(videoRef.current, streamRef.current).then((attachRes) => {
-      if (!cancelled && mountedRef.current) {
-        setNeedsPlayTap(attachRes.needsUserTapToPlay);
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [isCameraActive]);
-
   const startCamera = async (
     modeOverride?: 'user' | 'environment',
     fromUserGesture = false,
@@ -357,6 +356,10 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
       }
       streamRef.current = stream;
       setActiveStream(stream);
+      setActiveDeviceId(getStreamDeviceInfo(stream).deviceId || '');
+      void listVideoInputDevices().then((devs) => {
+        if (mountedRef.current) setVideoDevices(devs);
+      });
 
       if (videoRef.current) {
         const attachRes = await attachStreamToVideo(videoRef.current, stream);
@@ -439,7 +442,7 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
           canvas.height = video.videoHeight;
         }
 
-        if (areFaceModelsLoaded() && !isDetectingRef.current && now - lastDetectTimeRef.current >= 120) {
+        if (areFaceModelsLoaded() && !isDetectingRef.current && now - lastDetectTimeRef.current >= 90) {
           isDetectingRef.current = true;
           lastDetectTimeRef.current = now;
 
@@ -536,7 +539,7 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
 
         // Automatic Barcode / QR scanning directly from the same active camera video
         const supportsNativeBarcode = typeof window !== 'undefined' && 'BarcodeDetector' in window;
-        const barcodeInterval = supportsNativeBarcode ? 300 : 850;
+        const barcodeInterval = supportsNativeBarcode ? 150 : 450;
         if (!isBarcodeDetectingRef.current && now - lastBarcodeDetectTimeRef.current >= barcodeInterval && studentsRef.current.length > 0) {
           isBarcodeDetectingRef.current = true;
           lastBarcodeDetectTimeRef.current = now;
@@ -592,7 +595,7 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
                   const nowMsTick = Date.now();
                   if (
                     lastCameraBarcodeRef.current.code.toLowerCase() !== rawDecoded.toLowerCase() ||
-                    nowMsTick - lastCameraBarcodeRef.current.at >= 2500
+                    nowMsTick - lastCameraBarcodeRef.current.at >= 1200
                   ) {
                     lastCameraBarcodeRef.current = { code: rawDecoded, at: nowMsTick };
                     await handleScanCardRef.current(rawDecoded, true);
@@ -616,7 +619,7 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
     animFrameRef.current = requestAnimationFrame(runFrame);
   };
 
-  // Enqueue student attendance into 3-second batch (no photos stored) + TTS
+  // Enqueue student attendance into fast millisecond micro-batch (no photos stored) + TTS
   const submitStudentAttendance = useCallback(
     async (matchedStudent: Student, code: string, method: 'FACE_SCAN' | 'RFID_SCAN' | 'BARCODE_SCAN') => {
       if (!activeStudentSession) {
@@ -634,7 +637,16 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
         return;
       }
 
-      const alreadyRecorded = sessionTodayAttendance.find((a) => a.studentId === matchedStudent.id);
+      const attendanceKey = `${activeStudentSession.id}::${matchedStudent.id}`;
+      if (inFlightStudentKeysRef.current.has(attendanceKey)) {
+        return;
+      }
+
+      const optimisticPrev = optimisticAttendedRef.current.get(attendanceKey);
+      const alreadyRecorded =
+        sessionTodayAttendance.find((a) => a.studentId === matchedStudent.id) ||
+        (optimisticPrev && Date.now() - optimisticPrev.recordedAt < 120000 ? optimisticPrev : undefined);
+
       if (alreadyRecorded) {
         if (soundEnabled) {
           playErrorBeep();
@@ -648,10 +660,11 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
         return;
       }
 
+      inFlightStudentKeysRef.current.add(attendanceKey);
       setStatusFeedback({
         type: 'pending',
         title: `Memproses Presensi (${activeStudentSession.name})...`,
-        message: `${matchedStudent.name} masuk antrian batch (terkirim otomatis maks 3 detik).`,
+        message: `${matchedStudent.name} sedang dicatat otomatis...`,
       });
 
       try {
@@ -663,6 +676,11 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
         });
 
         if (res.offline) {
+          optimisticAttendedRef.current.set(attendanceKey, {
+            timeIn: wibNowHhMm,
+            status: 'Offline',
+            recordedAt: Date.now(),
+          });
           if (soundEnabled) {
             playWarningTone();
             speakIndonesian(`${matchedStudent.name}, presensi disimpan di mode offline`);
@@ -676,6 +694,11 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
         }
 
         if (res.success && (res.attendance || res.deduped)) {
+          optimisticAttendedRef.current.set(attendanceKey, {
+            timeIn: res.attendance?.timeIn || wibNowHhMm,
+            status: res.attendance?.status || 'Hadir',
+            recordedAt: Date.now(),
+          });
           const isLate = res.attendance?.status === 'Terlambat';
           if (soundEnabled) {
             playSuccessChime();
@@ -699,6 +722,13 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
 
           void notifyFaceDatabaseChanged();
         } else {
+          if (res.duplicate) {
+            optimisticAttendedRef.current.set(attendanceKey, {
+              timeIn: wibNowHhMm,
+              status: 'Hadir',
+              recordedAt: Date.now(),
+            });
+          }
           if (soundEnabled) {
             playErrorBeep();
             speakIndonesian(
@@ -723,12 +753,14 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
           title: 'Presensi Gagal',
           message: err?.message || 'Terjadi kesalahan saat menyimpan ke Google Sheets.',
         });
+      } finally {
+        inFlightStudentKeysRef.current.delete(attendanceKey);
       }
     },
     [activeStudentSession, nextStudentSession, wibNowHhMm, sessionTodayAttendance, soundEnabled, notifyFaceDatabaseChanged]
   );
 
-  // Automatic Zero-Click Face Attendance: submits automatically after 2 consecutive recognized frames (~240ms)
+  // Automatic Zero-Click Face Attendance: submits automatically after 2 consecutive recognized frames (~180ms)
   useEffect(() => {
     if (!isCameraActive || detectedStudentsInFrame.length === 0) {
       faceStableFramesRef.current.clear();
@@ -751,11 +783,17 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
 
       if (nextFrames < 2) continue;
 
-      const alreadyRecorded = sessionTodayAttendance.some((a) => a.studentId === student.id);
+      const attendanceKey = `${activeStudentSession.id}::${student.id}`;
+      if (inFlightStudentKeysRef.current.has(attendanceKey)) continue;
+
+      const optimisticPrev = optimisticAttendedRef.current.get(attendanceKey);
+      const alreadyRecorded =
+        sessionTodayAttendance.some((a) => a.studentId === student.id) ||
+        (optimisticPrev && nowMsTick - optimisticPrev.recordedAt < 120000);
       if (alreadyRecorded) continue;
 
       const lastAttempt = autoFaceAttemptRef.current.get(student.id) || 0;
-      if (nowMsTick - lastAttempt < 12000) continue;
+      if (nowMsTick - lastAttempt < 8000) continue;
 
       autoFaceAttemptRef.current.set(student.id, nowMsTick);
       void submitStudentAttendance(
@@ -775,7 +813,7 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
       const now = Date.now();
       if (
         lastSubmittedScanRef.current.code.toLowerCase() === code.toLowerCase() &&
-        now - lastSubmittedScanRef.current.at < 1500
+        now - lastSubmittedScanRef.current.at < 900
       ) {
         return;
       }
@@ -1126,7 +1164,7 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
 
                 {cameraError && (
                   <div
-                    className={`p-3.5 rounded-2xl border text-left text-xs space-y-1 ${
+                    className={`p-3.5 rounded-2xl border text-left text-xs space-y-2 ${
                       cameraError.needsTapToRequest
                         ? 'bg-blue-950/70 border-blue-700 text-blue-200'
                         : 'bg-red-950/70 border-red-800 text-red-300'
@@ -1141,6 +1179,16 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
                       <span>{cameraError.title}</span>
                     </div>
                     <p>{cameraError.message}</p>
+                    {cameraError.isBlockedInIframe && typeof window !== 'undefined' && (
+                      <a
+                        href={window.location.href}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white font-bold text-[11px] transition"
+                      >
+                        Buka di Tab Browser Baru
+                      </a>
+                    )}
                   </div>
                 )}
 
@@ -1177,7 +1225,27 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
                   </span>
                 </div>
 
-                <div className="flex items-center gap-1.5 sm:gap-2">
+                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                  {videoDevices.length > 1 && (
+                    <select
+                      aria-label="Pilih kamera laptop/perangkat"
+                      value={activeDeviceId}
+                      onChange={(e) => {
+                        const chosenId = e.target.value;
+                        if (chosenId) {
+                          void startCamera(facingModeRef.current, true, chosenId);
+                        }
+                      }}
+                      className="max-w-[175px] px-2.5 py-1.5 rounded-xl bg-black/75 backdrop-blur-md text-white border border-white/15 text-[11px] font-semibold focus:outline-none"
+                      title="Pilih kamera aktif (Berguna jika laptop punya kamera IR / USB eksternal)"
+                    >
+                      {videoDevices.map((dev, idx) => (
+                        <option key={dev.deviceId} value={dev.deviceId} className="bg-slate-900 text-white">
+                          {dev.label || `Kamera ${idx + 1}`}
+                        </option>
+                      ))}
+                    </select>
+                  )}
                   <button
                     type="button"
                     onClick={() => setMirrorPreview((v) => !v)}
@@ -1189,7 +1257,7 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
                   <button
                     onClick={switchCamera}
                     className="p-2 rounded-xl bg-black/65 backdrop-blur-md text-white hover:bg-black/80 border border-white/10 transition"
-                    title="Ganti Kamera Depan/Belakang"
+                    title="Ganti Kamera"
                   >
                     <RotateCcw className="w-4 h-4" />
                   </button>
@@ -1582,15 +1650,21 @@ const ManualAttendanceModal: React.FC<{
   );
   const [status, setStatus] = useState<'Hadir' | 'Terlambat' | 'Izin' | 'Sakit' | 'Alpa'>('Izin');
   const [notes, setNotes] = useState('');
+  const [photoDataUrl, setPhotoDataUrl] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const filteredStudents = students.filter((s) => s.classId === selectedClassId && s.isActive);
+  const isPermitStatus = status === 'Izin' || status === 'Sakit';
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedStudentId) {
       setError('Pilih siswa terlebih dahulu.');
+      return;
+    }
+    if (isPermitStatus && !photoDataUrl) {
+      setError(`Pengajuan ${status} siswa wajib dilengkapi foto bukti/surat izin.`);
       return;
     }
 
@@ -1603,9 +1677,11 @@ const ManualAttendanceModal: React.FC<{
         status,
         notes,
         sessionId: selectedSessionId || undefined,
+        photoBase64: isPermitStatus ? photoDataUrl : undefined,
       });
 
       if (res.success) {
+        setPhotoDataUrl('');
         onSuccess();
       } else {
         setError(res.error || 'Gagal menyimpan presensi manual.');
@@ -1716,6 +1792,21 @@ const ManualAttendanceModal: React.FC<{
             />
           </div>
 
+          {isPermitStatus && (
+            <PermitPhotoCapture
+              value={photoDataUrl}
+              onChange={(val) => {
+                setPhotoDataUrl(val);
+                if (val) setError(null);
+              }}
+              required
+              label={status === 'Sakit' ? 'Foto Surat Dokter / Bukti Sakit' : 'Foto Surat Izin / Bukti Pendukung'}
+              helperText="Wajib lampirkan foto bukti pada setiap pengajuan Izin/Sakit agar tercatat di monitoring Kepala Sekolah."
+              disabled={isSubmitting}
+              accent="blue"
+            />
+          )}
+
           <div className="mt-6 flex items-center justify-end gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
             <button
               type="button"
@@ -1726,7 +1817,7 @@ const ManualAttendanceModal: React.FC<{
             </button>
             <button
               type="submit"
-              disabled={isSubmitting}
+              disabled={isSubmitting || (isPermitStatus && !photoDataUrl)}
               className="px-5 py-2 text-sm font-semibold rounded-xl bg-blue-600 hover:bg-blue-700 text-white shadow-md disabled:opacity-50"
             >
               {isSubmitting ? 'Menyimpan...' : 'Simpan Presensi'}

@@ -126,6 +126,8 @@ export interface StudentAttendance {
   status: StudentAttendanceStatus;
   method: AttendanceMethod;
   notes?: string;
+  photoFileId?: string;
+  photoUrl?: string;
   createdAt: string;
   updatedAt: string;
   diubah_pada?: string;
@@ -153,10 +155,32 @@ export interface TeacherAttendance {
   accuracyMeters?: number;
   gpsStatus?: 'VALID' | 'TIDAK AKURAT' | 'DI LUAR AREA';
   notes?: string;
+  photoFileId?: string;
+  photoUrl?: string;
   createdAt: string;
   updatedAt: string;
   diubah_pada?: string;
   updatedBy: string;
+}
+
+export interface PermitRecord {
+  id: string;
+  personType: 'teacher' | 'student';
+  personId: string;
+  personName: string;
+  identifier: string;
+  subLabel: string;
+  classId?: string;
+  sessionId?: string;
+  sessionName?: string;
+  date: string;
+  timeIn: string;
+  status: 'Izin' | 'Sakit';
+  method: string;
+  notes: string;
+  photoFileId?: string;
+  photoUrl?: string;
+  updatedBy?: string;
 }
 
 export interface ToiletPermit {

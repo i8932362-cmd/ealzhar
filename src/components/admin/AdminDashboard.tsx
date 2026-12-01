@@ -71,6 +71,8 @@ import {
   parseCameraError,
   isMobileCameraDevice,
   resolveNextDesktopCameraDeviceId,
+  listVideoInputDevices,
+  getStreamDeviceInfo,
 } from '../../lib/faceDetection.ts';
 import { TableSkeleton } from '../common/Skeleton.tsx';
 import { ConfirmModal } from '../common/ConfirmModal.tsx';
@@ -1644,7 +1646,12 @@ const FaceDatabaseSection: React.FC<{
   );
   const [isCameraActive, setIsCameraActive] = useState<boolean>(false);
   const [isRequestingCamera, setIsRequestingCamera] = useState<boolean>(true);
-  const [cameraError, setCameraError] = useState<{ title: string; message: string; needsTapToRequest?: boolean } | null>(null);
+  const [cameraError, setCameraError] = useState<{
+    title: string;
+    message: string;
+    needsTapToRequest?: boolean;
+    isBlockedInIframe?: boolean;
+  } | null>(null);
   const [isCapturing, setIsCapturing] = useState<boolean>(false);
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [searchList, setSearchList] = useState<string>('');
@@ -1655,6 +1662,8 @@ const FaceDatabaseSection: React.FC<{
   const [mirrorPreview, setMirrorPreview] = useState<boolean>(true);
   const [needsPlayTap, setNeedsPlayTap] = useState<boolean>(false);
   const [activeStream, setActiveStream] = useState<MediaStream | null>(null);
+  const [videoDevices, setVideoDevices] = useState<MediaDeviceInfo[]>([]);
+  const [activeDeviceId, setActiveDeviceId] = useState<string>('');
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const photoUploadRef = useRef<HTMLInputElement | null>(null);
@@ -1779,20 +1788,6 @@ const FaceDatabaseSection: React.FC<{
     };
   }, []);
 
-  // Ensure stream always binds even if <CameraPreviewStage> mounts a render after startCamera starts
-  useEffect(() => {
-    if (!isCameraActive || !streamRef.current || !videoRef.current) return;
-    let cancelled = false;
-    attachStreamToVideo(videoRef.current, streamRef.current).then((attachRes) => {
-      if (!cancelled && mountedRef.current) {
-        setNeedsPlayTap(attachRes.needsUserTapToPlay);
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [isCameraActive]);
-
   const startCamera = async (
     modeOverride?: 'user' | 'environment',
     fromUserGesture = false,
@@ -1822,6 +1817,10 @@ const FaceDatabaseSection: React.FC<{
       }
       streamRef.current = stream;
       setActiveStream(stream);
+      setActiveDeviceId(getStreamDeviceInfo(stream).deviceId || '');
+      void listVideoInputDevices().then((devs) => {
+        if (mountedRef.current) setVideoDevices(devs);
+      });
       if (videoRef.current) {
         const attachRes = await attachStreamToVideo(videoRef.current, stream);
         if (!mountedRef.current || !cameraExpectedActiveRef.current) {
@@ -2284,7 +2283,7 @@ const FaceDatabaseSection: React.FC<{
                 </p>
                 {cameraError && (
                   <div
-                    className={`p-3 rounded-xl border text-left text-[11px] space-y-1 ${
+                    className={`p-3 rounded-xl border text-left text-[11px] space-y-2 ${
                       cameraError.needsTapToRequest
                         ? 'bg-blue-950/80 border-blue-800 text-blue-200'
                         : 'bg-red-950/80 border-red-800 text-red-200'
@@ -2294,6 +2293,16 @@ const FaceDatabaseSection: React.FC<{
                       {cameraError.title}
                     </div>
                     <div>{cameraError.message}</div>
+                    {cameraError.isBlockedInIframe && typeof window !== 'undefined' && (
+                      <a
+                        href={window.location.href}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white font-bold text-[11px] transition"
+                      >
+                        Buka di Tab Browser Baru
+                      </a>
+                    )}
                   </div>
                 )}
                 <div className="flex flex-wrap items-center justify-center gap-2">
@@ -2378,6 +2387,26 @@ const FaceDatabaseSection: React.FC<{
               >
                 {mirrorPreview ? 'Orientasi: Kanan=Kanan' : 'Orientasi: Sensor Asli'}
               </button>
+              {videoDevices.length > 1 && (
+                <select
+                  aria-label="Pilih kamera laptop/perangkat"
+                  value={activeDeviceId}
+                  onChange={(e) => {
+                    const chosenId = e.target.value;
+                    if (chosenId) {
+                      void startCamera(facingModeRef.current, true, chosenId);
+                    }
+                  }}
+                  className="max-w-[200px] px-3 py-3 text-xs font-semibold rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700"
+                  title="Pilih kamera aktif (Webcam bawaan / USB eksternal)"
+                >
+                  {videoDevices.map((dev, idx) => (
+                    <option key={dev.deviceId} value={dev.deviceId}>
+                      {dev.label || `Kamera ${idx + 1}`}
+                    </option>
+                  ))}
+                </select>
+              )}
               <button
                 type="button"
                 onClick={switchCamera}

@@ -27,6 +27,7 @@ import { useSync } from '../../context/SyncContext.tsx';
 import { Student, StudentAttendance, StudentAttendanceStatus } from '../../types/index.ts';
 import { gasGet, postWithOfflineFallback, getWibTodayStr } from '../../lib/api.ts';
 import { emitActionToast } from '../../lib/toast.ts';
+import { PermitPhotoCapture } from '../common/PermitPhotoCapture.tsx';
 import {
   buildDailyAttendanceIndex,
   computeMonthlyRecap,
@@ -138,8 +139,14 @@ export const HomeroomDashboard: React.FC = () => {
   const [correctionTarget, setCorrectionTarget] = useState<StudentAttendance | null>(null);
   const [correctionStatus, setCorrectionStatus] = useState<StudentAttendanceStatus>('Hadir');
   const [correctionReason, setCorrectionReason] = useState<string>('');
+  const [correctionPhotoDataUrl, setCorrectionPhotoDataUrl] = useState<string>('');
   const [correctionError, setCorrectionError] = useState<string | null>(null);
   const [isSubmittingCorrection, setIsSubmittingCorrection] = useState<boolean>(false);
+
+  useEffect(() => {
+    setCorrectionPhotoDataUrl('');
+    setCorrectionError(null);
+  }, [correctionTarget]);
 
   // Close PDF dropdown on outside click
   useEffect(() => {
@@ -594,6 +601,13 @@ export const HomeroomDashboard: React.FC = () => {
   // Save Correction / Manual Entry for any chosen date
   const handleSaveCorrection = async () => {
     if (!correctionTarget) return;
+    const isPermitCorrection = correctionStatus === 'Izin' || correctionStatus === 'Sakit';
+    const hasExistingPhoto = Boolean(correctionTarget.photoFileId || correctionTarget.photoUrl);
+    if (isPermitCorrection && !correctionPhotoDataUrl && !hasExistingPhoto) {
+      setCorrectionError(`Pengajuan ${correctionStatus} wajib dilengkapi foto bukti/surat izin.`);
+      return;
+    }
+
     setIsSubmittingCorrection(true);
     setCorrectionError(null);
 
@@ -605,11 +619,13 @@ export const HomeroomDashboard: React.FC = () => {
         date: correctionTarget.date,
         sessionId: correctionTarget.sessionId || (sessionFilter !== 'ALL' ? sessionFilter : activeStudentSession?.id) || undefined,
         expectedUpdatedAt: correctionTarget.diubah_pada || correctionTarget.updatedAt || undefined,
+        photoBase64: isPermitCorrection && correctionPhotoDataUrl ? correctionPhotoDataUrl : undefined,
       });
 
       if (res.success) {
         setCorrectionTarget(null);
         setCorrectionReason('');
+        setCorrectionPhotoDataUrl('');
         await notifyFaceDatabaseChanged();
         await loadClassHistory(true);
         emitActionToast({ type: 'saved', message: res.message || 'Status presensi berhasil diperbarui.' });
@@ -1735,6 +1751,25 @@ export const HomeroomDashboard: React.FC = () => {
                 />
               </div>
 
+              {(correctionStatus === 'Izin' || correctionStatus === 'Sakit') && (
+                <PermitPhotoCapture
+                  value={correctionPhotoDataUrl}
+                  onChange={(val) => {
+                    setCorrectionPhotoDataUrl(val);
+                    if (val) setCorrectionError(null);
+                  }}
+                  required={!correctionTarget.photoFileId && !correctionTarget.photoUrl}
+                  existingPhotoUrl={
+                    correctionTarget.photoUrl ||
+                    (correctionTarget.photoFileId ? `gas-photo://${correctionTarget.photoFileId}` : undefined)
+                  }
+                  label={correctionStatus === 'Sakit' ? 'Foto Surat Dokter / Bukti Sakit' : 'Foto Surat Izin / Bukti Pendukung'}
+                  helperText="Wajib dilengkapi foto bukti untuk pengajuan Izin/Sakit agar dapat diperiksa Kepala Sekolah."
+                  disabled={isSubmittingCorrection}
+                  accent="blue"
+                />
+              )}
+
               <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
                 <button
                   type="button"
@@ -1746,7 +1781,14 @@ export const HomeroomDashboard: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => void handleSaveCorrection()}
-                  disabled={isSubmittingCorrection || !correctionReason.trim()}
+                  disabled={
+                    isSubmittingCorrection ||
+                    !correctionReason.trim() ||
+                    ((correctionStatus === 'Izin' || correctionStatus === 'Sakit') &&
+                      !correctionPhotoDataUrl &&
+                      !correctionTarget.photoFileId &&
+                      !correctionTarget.photoUrl)
+                  }
                   className="px-5 py-2 text-xs font-semibold rounded-xl bg-blue-600 hover:bg-blue-700 text-white shadow disabled:opacity-50"
                 >
                   {isSubmittingCorrection ? 'Menyimpan...' : 'Simpan Koreksi'}

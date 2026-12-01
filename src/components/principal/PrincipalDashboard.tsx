@@ -19,6 +19,9 @@ import {
   X,
   ArrowRight,
   CheckCircle2,
+  ClipboardList,
+  Camera,
+  RefreshCw,
 } from 'lucide-react';
 import { useSync } from '../../context/SyncContext.tsx';
 import { gasGet, getWibTodayStr } from '../../lib/api.ts';
@@ -35,10 +38,11 @@ import {
   formatIndoMonth,
   formatIndoMonthShort,
 } from '../../lib/homeroomRecap.ts';
-import { StudentAttendance, TeacherAttendance, Student } from '../../types/index.ts';
+import { StudentAttendance, TeacherAttendance, Student, PermitRecord } from '../../types/index.ts';
 import { GuestBookView } from '../guest/GuestBookView.tsx';
+import { DriveImage } from '../common/DriveImage.tsx';
 
-type PrincipalSubTab = 'overview' | 'teacher_recap' | 'classes_recap' | 'guest_book';
+type PrincipalSubTab = 'overview' | 'teacher_recap' | 'classes_recap' | 'permits' | 'guest_book';
 
 interface TeacherRecapSummaryRow {
   teacherId: string;
@@ -61,6 +65,8 @@ interface TeacherRecapSummaryRow {
   latestMethod: string | null;
   latestSessionName?: string | null;
   notes: string | null;
+  latestPhotoFileId?: string;
+  latestPhotoUrl?: string;
 }
 
 interface TeacherRecapPayload {
@@ -185,6 +191,109 @@ export const PrincipalDashboard: React.FC = () => {
     () => guestBook.filter((g) => g.date === todayStr).length,
     [guestBook, todayStr]
   );
+
+  // ============================================================================
+  // PERMITS (PENGAJUAN IZIN GURU & SISWA) STATE & LIGHTBOX PREVIEW
+  // ============================================================================
+  const [permitPeriodMode, setPermitPeriodMode] = useState<'daily' | 'monthly' | 'all'>('monthly');
+  const [permitDate, setPermitDate] = useState<string>(todayStr);
+  const [permitMonth, setPermitMonth] = useState<string>(todayStr.slice(0, 7));
+  const [permitPersonFilter, setPermitPersonFilter] = useState<'all' | 'teacher' | 'student'>('all');
+  const [permitStatusFilter, setPermitStatusFilter] = useState<'ALL' | 'Izin' | 'Sakit'>('ALL');
+  const [permitSearch, setPermitSearch] = useState<string>('');
+  const [permitItems, setPermitItems] = useState<PermitRecord[]>([]);
+  const [loadingPermits, setLoadingPermits] = useState<boolean>(false);
+  const [previewPermitModal, setPreviewPermitModal] = useState<{
+    src: string;
+    title: string;
+    subtitle?: string;
+    status?: string;
+    notes?: string;
+  } | null>(null);
+
+  const fetchPermitsList = useCallback(async () => {
+    setLoadingPermits(true);
+    try {
+      const params: Record<string, string> = {};
+      if (permitPeriodMode === 'daily' && permitDate) {
+        params.date = permitDate;
+      } else if (permitPeriodMode === 'monthly' && permitMonth) {
+        params.month = permitMonth;
+      }
+      const res = await gasGet<PermitRecord[]>('permitsList', params);
+      if (res.success && Array.isArray(res.data)) {
+        setPermitItems(res.data);
+      }
+    } catch (err) {
+      console.error('Failed to fetch permits list:', err);
+    } finally {
+      setLoadingPermits(false);
+    }
+  }, [permitPeriodMode, permitDate, permitMonth]);
+
+  useEffect(() => {
+    if (activeSubTab === 'permits' || activeSubTab === 'overview') {
+      void fetchPermitsList();
+    }
+  }, [activeSubTab, serverVersion, fetchPermitsList]);
+
+  const filteredPermits = useMemo(() => {
+    const q = permitSearch.trim().toLowerCase();
+    return permitItems.filter((item) => {
+      if (permitPersonFilter !== 'all' && item.personType !== permitPersonFilter) return false;
+      if (permitStatusFilter !== 'ALL' && item.status !== permitStatusFilter) return false;
+      if (!q) return true;
+      return (
+        item.personName.toLowerCase().includes(q) ||
+        item.identifier.toLowerCase().includes(q) ||
+        item.subLabel.toLowerCase().includes(q) ||
+        item.notes.toLowerCase().includes(q) ||
+        String(item.sessionName || '').toLowerCase().includes(q)
+      );
+    });
+  }, [permitItems, permitPersonFilter, permitStatusFilter, permitSearch]);
+
+  const permitSummaryStats = useMemo(() => {
+    let izin = 0;
+    let sakit = 0;
+    let teacher = 0;
+    let student = 0;
+    for (const p of filteredPermits) {
+      if (p.status === 'Izin') izin++;
+      else if (p.status === 'Sakit') sakit++;
+      if (p.personType === 'teacher') teacher++;
+      else student++;
+    }
+    return { total: filteredPermits.length, izin, sakit, teacher, student };
+  }, [filteredPermits]);
+
+  const todayPermitsCount = useMemo(
+    () => permitItems.filter((p) => p.date === todayStr).length,
+    [permitItems, todayStr]
+  );
+
+  const handleExportPermitsExcel = () => {
+    const wb = XLSX.utils.book_new();
+    const rows = filteredPermits.map((p, idx) => ({
+      No: idx + 1,
+      Tanggal: p.date,
+      Jam: p.timeIn || '-',
+      Kategori: p.personType === 'teacher' ? 'Guru' : 'Siswa',
+      Nama: p.personName,
+      NIP_atau_NIS: p.identifier || '-',
+      Kelas_atau_Mapel: p.subLabel || '-',
+      Sesi: p.sessionName || '-',
+      Jenis: p.status,
+      Keterangan: p.notes || '-',
+      Foto_Tersimpan: p.photoFileId || p.photoUrl ? 'Ya' : 'Tidak',
+    }));
+    const ws = XLSX.utils.json_to_sheet(rows);
+    XLSX.utils.book_append_sheet(wb, ws, 'Pengajuan_Izin');
+    XLSX.writeFile(
+      wb,
+      `Pengajuan_Izin_${permitPeriodMode === 'daily' ? permitDate : permitPeriodMode === 'monthly' ? permitMonth : 'Semua'}.xlsx`
+    );
+  };
 
   // ============================================================================
   // TEACHER ATTENDANCE & INDIVIDUAL HISTORY STATE
@@ -768,6 +877,7 @@ export const PrincipalDashboard: React.FC = () => {
               { id: 'overview' as PrincipalSubTab, label: 'Ringkasan', icon: <LayoutDashboard className="w-4 h-4" /> },
               { id: 'teacher_recap' as PrincipalSubTab, label: 'Presensi Guru', icon: <Briefcase className="w-4 h-4" /> },
               { id: 'classes_recap' as PrincipalSubTab, label: 'Kelas & Per Kelas', icon: <GraduationCap className="w-4 h-4" /> },
+              { id: 'permits' as PrincipalSubTab, label: 'Pengajuan Izin', icon: <ClipboardList className="w-4 h-4" /> },
               { id: 'guest_book' as PrincipalSubTab, label: 'Riwayat Tamu', icon: <BookOpen className="w-4 h-4" /> },
             ].map((tab) => (
               <button
@@ -791,7 +901,7 @@ export const PrincipalDashboard: React.FC = () => {
       {/* TAB 1: RINGKASAN SEKOLAH */}
       {activeSubTab === 'overview' && (
         <div className="space-y-6">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
             <div className="p-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-2">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-slate-500">Siswa Aktif</span>
@@ -831,6 +941,23 @@ export const PrincipalDashboard: React.FC = () => {
                 {enrolledTeacherFaces} wajah guru terdaftar • Klik tab Presensi Guru
               </div>
             </div>
+
+            <button
+              type="button"
+              onClick={() => setActiveSubTab('permits')}
+              className="p-5 rounded-3xl bg-white hover:bg-blue-50/40 dark:bg-slate-900 dark:hover:bg-blue-950/20 border border-slate-200 dark:border-slate-800 shadow-sm space-y-2 text-left transition cursor-pointer"
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-slate-500">Pengajuan Izin Hari Ini</span>
+                <ClipboardList className="w-5 h-5 text-blue-600" />
+              </div>
+              <div className="text-2xl font-black text-blue-600 tabular-nums">
+                {todayPermitsCount}
+              </div>
+              <div className="text-[11px] text-slate-500">
+                {permitItems.length} pengajuan bulan ini • Lihat foto bukti &rarr;
+              </div>
+            </button>
 
             <div className="p-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-2">
               <div className="flex items-center justify-between">
@@ -1313,7 +1440,29 @@ export const PrincipalDashboard: React.FC = () => {
                                     </span>
                                   </td>
                                   <td className="py-3 px-3 text-slate-500">
-                                    {row.latestMethod || '-'} {row.notes ? `• ${row.notes}` : ''}
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <span>
+                                        {row.latestMethod || '-'} {row.notes ? `• ${row.notes}` : ''}
+                                      </span>
+                                      {(row.latestPhotoUrl || row.latestPhotoFileId) && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setPreviewPermitModal({
+                                              src: row.latestPhotoUrl || `gas-photo://${row.latestPhotoFileId}`,
+                                              title: `${row.teacherName} (${row.latestStatus})`,
+                                              subtitle: `NIP: ${row.nip || '-'} • ${formatIndoDate(row.latestDate || tDate)}`,
+                                              status: row.latestStatus,
+                                              notes: row.notes || undefined,
+                                            })
+                                          }
+                                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 text-[10px] font-bold hover:underline cursor-pointer"
+                                        >
+                                          <Camera className="w-3 h-3" />
+                                          <span>Foto</span>
+                                        </button>
+                                      )}
+                                    </div>
                                   </td>
                                 </>
                               ) : (
@@ -1367,7 +1516,7 @@ export const PrincipalDashboard: React.FC = () => {
                           <th className="py-2 px-3">Masuk</th>
                           <th className="py-2 px-3">Pulang</th>
                           <th className="py-2 px-3">Status</th>
-                          <th className="py-2 px-3">Lokasi / Catatan</th>
+                          <th className="py-2 px-3">Lokasi / Catatan / Foto</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -1388,8 +1537,30 @@ export const PrincipalDashboard: React.FC = () => {
                               </span>
                             </td>
                             <td className="py-2.5 px-3 text-slate-500">
-                              {rec.distanceMeters !== undefined ? `${rec.distanceMeters}m GPS • ` : ''}
-                              {rec.notes || rec.method || '-'}
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span>
+                                  {rec.distanceMeters !== undefined ? `${rec.distanceMeters}m GPS • ` : ''}
+                                  {rec.notes || rec.method || '-'}
+                                </span>
+                                {(rec.photoUrl || rec.photoFileId) && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setPreviewPermitModal({
+                                        src: rec.photoUrl || `gas-photo://${rec.photoFileId}`,
+                                        title: `${rec.teacherName || 'Guru'} (${rec.status})`,
+                                        subtitle: `${formatIndoDate(rec.date)} • ${rec.sessionName || '-'}`,
+                                        status: rec.status,
+                                        notes: rec.notes || undefined,
+                                      })
+                                    }
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 text-[10px] font-bold hover:underline cursor-pointer"
+                                  >
+                                    <Camera className="w-3 h-3" />
+                                    <span>Foto</span>
+                                  </button>
+                                )}
+                              </div>
                             </td>
                           </tr>
                         ))}
@@ -1496,7 +1667,29 @@ export const PrincipalDashboard: React.FC = () => {
                                 )}
                               </div>
                             </td>
-                            <td className="py-2.5 px-3 text-slate-500 italic">{h.notes || '-'}</td>
+                            <td className="py-2.5 px-3 text-slate-500 italic">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span>{h.notes || '-'}</span>
+                                {(h.photoUrl || h.photoFileId) && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setPreviewPermitModal({
+                                        src: h.photoUrl || `gas-photo://${h.photoFileId}`,
+                                        title: `${h.teacherName || 'Guru'} (${h.status})`,
+                                        subtitle: `${formatIndoDate(h.date)} • ${h.sessionName || '-'}`,
+                                        status: h.status,
+                                        notes: h.notes || undefined,
+                                      })
+                                    }
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 text-[10px] font-bold not-italic hover:underline cursor-pointer"
+                                  >
+                                    <Camera className="w-3 h-3" />
+                                    <span>Lihat Foto</span>
+                                  </button>
+                                )}
+                              </div>
+                            </td>
                           </tr>
                         ))}
                       </tbody>
@@ -2061,10 +2254,36 @@ export const PrincipalDashboard: React.FC = () => {
                                       )}
                                     </td>
                                     <td className="py-3 px-3 text-slate-500">
-                                      {dailyEntry?.primaryRecord?.method || '-'}
-                                      {dailyEntry?.primaryRecord?.notes
-                                        ? ` • ${dailyEntry.primaryRecord.notes}`
-                                        : ''}
+                                      <div className="flex flex-wrap items-center gap-2">
+                                        <span>
+                                          {dailyEntry?.primaryRecord?.method || '-'}
+                                          {dailyEntry?.primaryRecord?.notes
+                                            ? ` • ${dailyEntry.primaryRecord.notes}`
+                                            : ''}
+                                        </span>
+                                        {(dailyEntry?.primaryRecord?.photoUrl ||
+                                          dailyEntry?.primaryRecord?.photoFileId) && (
+                                          <button
+                                            type="button"
+                                            onClick={(ev) => {
+                                              ev.stopPropagation();
+                                              setPreviewPermitModal({
+                                                src:
+                                                  dailyEntry.primaryRecord.photoUrl ||
+                                                  `gas-photo://${dailyEntry.primaryRecord.photoFileId}`,
+                                                title: `${row.student.name} (${dailyEntry.status})`,
+                                                subtitle: `NIS: ${row.student.nis} • Kelas ${selectedClassObj?.name || '-'} • ${formatIndoDate(clsDate)}`,
+                                                status: dailyEntry.status,
+                                                notes: dailyEntry.primaryRecord.notes || undefined,
+                                              });
+                                            }}
+                                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 text-[10px] font-bold hover:underline cursor-pointer"
+                                          >
+                                            <Camera className="w-3 h-3" />
+                                            <span>Foto</span>
+                                          </button>
+                                        )}
+                                      </div>
                                     </td>
                                   </>
                                 ) : (
@@ -2093,7 +2312,287 @@ export const PrincipalDashboard: React.FC = () => {
         </div>
       )}
 
-      {/* TAB 4: RIWAYAT TAMU SEKOLAH */}
+      {/* TAB 4: PENGAJUAN IZIN & FOTO BUKTI (GURU & SISWA) */}
+      {activeSubTab === 'permits' && (
+        <div className="space-y-6">
+          <div className="p-5 sm:p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-black text-slate-900 dark:text-white flex items-center gap-2">
+                  <ClipboardList className="w-5 h-5 text-blue-600" />
+                  <span>Monitoring Pengajuan Izin &amp; Sakit (Guru &amp; Siswa)</span>
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Seluruh pengajuan izin dan sakit dilengkapi foto bukti yang tersimpan di Google Drive. Klik foto untuk memperbesar.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void fetchPermitsList()}
+                  disabled={loadingPermits}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold transition cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingPermits ? 'animate-spin' : ''}`} />
+                  <span>Muat Ulang</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportPermitsExcel}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Ekspor Excel</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pt-4 border-t border-slate-100 dark:border-slate-800">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex rounded-xl p-1 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                  {[
+                    { id: 'daily' as const, label: 'Harian' },
+                    { id: 'monthly' as const, label: 'Bulanan' },
+                    { id: 'all' as const, label: 'Semua' },
+                  ].map((mode) => (
+                    <button
+                      key={mode.id}
+                      type="button"
+                      onClick={() => setPermitPeriodMode(mode.id)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                        permitPeriodMode === mode.id
+                          ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                          : 'text-slate-500'
+                      }`}
+                    >
+                      {mode.label}
+                    </button>
+                  ))}
+                </div>
+
+                {permitPeriodMode === 'daily' && (
+                  <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                    <Calendar className="w-3.5 h-3.5 text-blue-600" />
+                    <input
+                      type="date"
+                      value={permitDate}
+                      onChange={(e) => e.target.value && setPermitDate(e.target.value)}
+                      className="text-xs font-bold bg-transparent focus:outline-none"
+                    />
+                  </div>
+                )}
+
+                {permitPeriodMode === 'monthly' && (
+                  <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                    <Calendar className="w-3.5 h-3.5 text-blue-600" />
+                    <input
+                      type="month"
+                      value={permitMonth}
+                      onChange={(e) => e.target.value && setPermitMonth(e.target.value)}
+                      className="text-xs font-bold bg-transparent focus:outline-none"
+                    />
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPermitPeriodMode('daily');
+                    setPermitDate(todayStr);
+                  }}
+                  className="px-3 py-2 rounded-xl text-xs font-bold bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 cursor-pointer"
+                >
+                  Hari Ini
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={permitSearch}
+                    onChange={(e) => setPermitSearch(e.target.value)}
+                    placeholder="Cari nama / NIP / NIS / kelas..."
+                    className="pl-8 pr-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl"
+                  />
+                </div>
+
+                <select
+                  value={permitPersonFilter}
+                  onChange={(e) => setPermitPersonFilter(e.target.value as 'all' | 'teacher' | 'student')}
+                  className="px-3 py-2 text-xs font-semibold bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl"
+                >
+                  <option value="all">Semua (Guru &amp; Siswa)</option>
+                  <option value="teacher">Khusus Guru</option>
+                  <option value="student">Khusus Siswa</option>
+                </select>
+
+                <select
+                  value={permitStatusFilter}
+                  onChange={(e) => setPermitStatusFilter(e.target.value as 'ALL' | 'Izin' | 'Sakit')}
+                  className="px-3 py-2 text-xs font-semibold bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl"
+                >
+                  <option value="ALL">Izin &amp; Sakit</option>
+                  <option value="Izin">Izin</option>
+                  <option value="Sakit">Sakit</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+            <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+              <div className="text-[11px] text-slate-400 font-semibold">Total Pengajuan</div>
+              <div className="text-2xl font-black text-slate-900 dark:text-white mt-1 tabular-nums">
+                {permitSummaryStats.total}
+              </div>
+            </div>
+            <div className="p-4 rounded-2xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900">
+              <div className="text-[11px] text-blue-700 dark:text-blue-300 font-semibold">Izin</div>
+              <div className="text-2xl font-black text-blue-700 dark:text-blue-300 mt-1 tabular-nums">
+                {permitSummaryStats.izin}
+              </div>
+            </div>
+            <div className="p-4 rounded-2xl bg-purple-50/70 dark:bg-purple-950/30 border border-purple-200 dark:border-purple-900">
+              <div className="text-[11px] text-purple-700 dark:text-purple-300 font-semibold">Sakit</div>
+              <div className="text-2xl font-black text-purple-700 dark:text-purple-300 mt-1 tabular-nums">
+                {permitSummaryStats.sakit}
+              </div>
+            </div>
+            <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+              <div className="text-[11px] text-slate-400 font-semibold">Pengajuan Guru</div>
+              <div className="text-2xl font-black text-indigo-600 dark:text-indigo-400 mt-1 tabular-nums">
+                {permitSummaryStats.teacher}
+              </div>
+            </div>
+            <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 col-span-2 sm:col-span-1">
+              <div className="text-[11px] text-slate-400 font-semibold">Pengajuan Siswa</div>
+              <div className="text-2xl font-black text-teal-600 dark:text-teal-400 mt-1 tabular-nums">
+                {permitSummaryStats.student}
+              </div>
+            </div>
+          </div>
+
+          <div className="p-5 sm:p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                Daftar Pengajuan Izin ({filteredPermits.length} Data)
+              </h3>
+              <span className="text-xs text-slate-400">
+                {permitPeriodMode === 'daily'
+                  ? formatIndoDate(permitDate)
+                  : permitPeriodMode === 'monthly'
+                  ? formatIndoMonth(permitMonth)
+                  : 'Seluruh Periode'}
+              </span>
+            </div>
+
+            {loadingPermits && permitItems.length === 0 ? (
+              <div className="py-12 text-center text-xs text-slate-400">Memuat daftar pengajuan izin...</div>
+            ) : filteredPermits.length === 0 ? (
+              <div className="py-12 text-center text-xs text-slate-400">
+                Belum ada pengajuan izin atau sakit sesuai filter yang dipilih.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-400 uppercase font-semibold">
+                      <th className="py-3 px-3">Tanggal &amp; Jam</th>
+                      <th className="py-3 px-3">Kategori</th>
+                      <th className="py-3 px-3">Nama &amp; Identitas</th>
+                      <th className="py-3 px-3">Sesi</th>
+                      <th className="py-3 px-3">Jenis</th>
+                      <th className="py-3 px-3">Keterangan</th>
+                      <th className="py-3 px-3 text-right">Foto Bukti</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {filteredPermits.map((item) => {
+                      const photoSrc = item.photoUrl || (item.photoFileId ? `gas-photo://${item.photoFileId}` : '');
+                      return (
+                        <tr key={`${item.personType}-${item.id}`} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                          <td className="py-3 px-3 whitespace-nowrap">
+                            <div className="font-bold text-slate-900 dark:text-white">{formatIndoDate(item.date)}</div>
+                            <div className="text-[11px] font-mono text-slate-400">{item.timeIn || '-'} WIB</div>
+                          </td>
+                          <td className="py-3 px-3">
+                            <span
+                              className={`text-xs font-bold ${
+                                item.personType === 'teacher'
+                                  ? 'text-indigo-700 dark:text-indigo-300'
+                                  : 'text-teal-700 dark:text-teal-300'
+                              }`}
+                            >
+                              {item.personType === 'teacher' ? 'Guru' : 'Siswa'}
+                            </span>
+                            <div className="text-[11px] text-slate-500">{item.subLabel || '-'}</div>
+                          </td>
+                          <td className="py-3 px-3">
+                            <div className="font-bold text-slate-900 dark:text-white">{item.personName}</div>
+                            <div className="text-[11px] font-mono text-slate-400">
+                              {item.personType === 'teacher' ? 'NIP' : 'NIS'}: {item.identifier || '-'}
+                            </div>
+                          </td>
+                          <td className="py-3 px-3 text-slate-600 dark:text-slate-300">
+                            {item.sessionName || '-'}
+                          </td>
+                          <td className="py-3 px-3">
+                            <span
+                              className={`inline-block px-2 py-0.5 rounded border text-[10px] font-bold ${
+                                item.status === 'Sakit'
+                                  ? 'bg-purple-50 text-purple-700 border-purple-200 dark:bg-purple-950/60 dark:text-purple-300 dark:border-purple-800'
+                                  : 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/60 dark:text-blue-300 dark:border-blue-800'
+                              }`}
+                            >
+                              {item.status}
+                            </span>
+                          </td>
+                          <td className="py-3 px-3 max-w-xs text-slate-600 dark:text-slate-300">
+                            {item.notes || '-'}
+                          </td>
+                          <td className="py-3 px-3 text-right">
+                            {photoSrc ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPreviewPermitModal({
+                                    src: photoSrc,
+                                    title: `${item.personName} (${item.status})`,
+                                    subtitle: `${item.personType === 'teacher' ? 'Guru' : 'Siswa'} • ${item.subLabel || '-'} • ${formatIndoDate(item.date)} ${item.timeIn || ''} WIB`,
+                                    status: item.status,
+                                    notes: item.notes,
+                                  })
+                                }
+                                className="inline-flex items-center gap-2 p-1 pr-2.5 rounded-xl bg-slate-100 hover:bg-blue-50 dark:bg-slate-800 dark:hover:bg-blue-950/50 border border-slate-200 dark:border-slate-700 transition cursor-pointer"
+                              >
+                                <DriveImage
+                                  src={photoSrc}
+                                  alt={item.personName}
+                                  className="w-10 h-10 object-cover rounded-lg bg-white"
+                                />
+                                <span className="text-[11px] font-bold text-blue-700 dark:text-blue-300">
+                                  Lihat
+                                </span>
+                              </button>
+                            ) : (
+                              <span className="text-[11px] text-slate-400">Tanpa foto</span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 5: RIWAYAT TAMU SEKOLAH */}
       {activeSubTab === 'guest_book' && <GuestBookView showHistory embedded />}
 
       {/* Student Daily Breakdown Modal */}
@@ -2148,19 +2647,88 @@ export const PrincipalDashboard: React.FC = () => {
                           {ent.primaryRecord.sessionName || 'Sesi Harian'} • Masuk{' '}
                           {ent.primaryRecord.timeIn || '-'}
                         </div>
+                        {ent.primaryRecord.notes && (
+                          <div className="text-[11px] text-slate-400 italic">{ent.primaryRecord.notes}</div>
+                        )}
                       </div>
-                      <span
-                        className={`px-2 py-0.5 rounded border text-[10px] font-bold ${getStudentStatusClass(
-                          ent.status
-                        )}`}
-                      >
-                        {ent.status}
-                      </span>
+                      <div className="flex items-center gap-2">
+                        {(ent.primaryRecord.photoUrl || ent.primaryRecord.photoFileId) && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPreviewPermitModal({
+                                src:
+                                  ent.primaryRecord.photoUrl ||
+                                  `gas-photo://${ent.primaryRecord.photoFileId}`,
+                                title: `${detailStudent.name} (${ent.status})`,
+                                subtitle: `NIS: ${detailStudent.nis} • ${formatIndoDate(ent.date)}`,
+                                status: ent.status,
+                                notes: ent.primaryRecord.notes || undefined,
+                              })
+                            }
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 text-[10px] font-bold hover:underline cursor-pointer"
+                          >
+                            <Camera className="w-3 h-3" />
+                            <span>Foto</span>
+                          </button>
+                        )}
+                        <span
+                          className={`px-2 py-0.5 rounded border text-[10px] font-bold ${getStudentStatusClass(
+                            ent.status
+                          )}`}
+                        >
+                          {ent.status}
+                        </span>
+                      </div>
                     </div>
                   ))}
                 </div>
               );
             })()}
+          </div>
+        </div>
+      )}
+
+      {/* Permit Proof Photo Lightbox Modal */}
+      {previewPermitModal && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 backdrop-blur-xs p-4"
+          onClick={() => setPreviewPermitModal(null)}
+        >
+          <div
+            className="w-full max-w-xl rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 shadow-2xl space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-black text-slate-900 dark:text-white">
+                  {previewPermitModal.title}
+                </h3>
+                {previewPermitModal.subtitle && (
+                  <p className="text-xs text-slate-500 mt-0.5">{previewPermitModal.subtitle}</p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewPermitModal(null)}
+                className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
+                aria-label="Tutup foto"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {previewPermitModal.notes && (
+              <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/70 text-xs text-slate-700 dark:text-slate-200">
+                <span className="font-semibold">Keterangan:</span> {previewPermitModal.notes}
+              </div>
+            )}
+
+            <DriveImage
+              src={previewPermitModal.src}
+              alt={previewPermitModal.title}
+              className="w-full max-h-[68vh] object-contain rounded-2xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
+            />
           </div>
         </div>
       )}

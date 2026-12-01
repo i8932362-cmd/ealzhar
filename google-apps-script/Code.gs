@@ -63,12 +63,12 @@ var SHEET_SCHEMAS = {
   ],
   StudentAttendance: [
     'id', 'studentId', 'nis', 'nama', 'classId', 'className', 'date', 'timeIn',
-    'status', 'method', 'notes', 'clientScanId', 'createdAt', 'diubah_pada', 'updatedBy'
+    'status', 'method', 'notes', 'photoFileId', 'photoUrl', 'clientScanId', 'createdAt', 'diubah_pada', 'updatedBy'
   ],
   TeacherAttendance: [
     'id', 'teacherId', 'nama', 'nip', 'subject', 'date', 'timeIn', 'timeOut',
     'status', 'method', 'latitude', 'longitude', 'distanceMeters', 'accuracyMeters', 'gpsStatus', 'notes',
-    'createdAt', 'diubah_pada', 'updatedBy'
+    'photoFileId', 'photoUrl', 'createdAt', 'diubah_pada', 'updatedBy'
   ],
   ToiletPermits: [
     'id', 'studentId', 'studentName', 'studentNis', 'className', 'date', 'timeOut',
@@ -95,13 +95,13 @@ var SHEET_SCHEMAS = {
 
 var STUDENT_SESSION_ATT_HEADERS = [
   'id', 'sessionId', 'sessionName', 'studentId', 'nis', 'nama', 'classId', 'className', 'date', 'timeIn',
-  'status', 'method', 'notes', 'clientScanId', 'createdAt', 'diubah_pada', 'updatedBy'
+  'status', 'method', 'notes', 'photoFileId', 'photoUrl', 'clientScanId', 'createdAt', 'diubah_pada', 'updatedBy'
 ];
 
 var TEACHER_SESSION_ATT_HEADERS = [
   'id', 'sessionId', 'sessionName', 'teacherId', 'nama', 'nip', 'subject', 'date', 'timeIn', 'timeOut',
   'status', 'method', 'latitude', 'longitude', 'distanceMeters', 'accuracyMeters', 'gpsStatus', 'notes',
-  'createdAt', 'diubah_pada', 'updatedBy'
+  'photoFileId', 'photoUrl', 'createdAt', 'diubah_pada', 'updatedBy'
 ];
 
 var STUDENT_LEVEL_SHEETS = {
@@ -482,6 +482,10 @@ function doGet(e) {
       return jsonOutput_(handleGetGuestBook_(ss, params));
     }
 
+    if (action === 'permitsList') {
+      return jsonOutput_(handleGetPermitsList_(ss, params));
+    }
+
     return jsonOutput_({ success: false, error: 'Aksi GET tidak dikenal: ' + action });
   } catch (err) {
     return jsonOutput_({ success: false, error: 'Server error (doGet): ' + (err && err.message ? err.message : String(err)) });
@@ -771,6 +775,7 @@ function ensureDriveFolders_(allowCreateRoot, customFolderName) {
   var blobDataFolder = getOrCreateSubfolder_(rootFolder, '05_Data_Sistem_Teks');
   var guestSignatureFolder = getOrCreateSubfolder_(rootFolder, '06_Tanda_Tangan_Tamu_Sekolah');
   var guestPhotoFolder = getOrCreateSubfolder_(rootFolder, '07_Foto_Tamu_Sekolah');
+  var permitPhotoFolder = getOrCreateSubfolder_(rootFolder, '08_Foto_Izin_Presensi');
 
   return {
     ok: true,
@@ -782,7 +787,47 @@ function ensureDriveFolders_(allowCreateRoot, customFolderName) {
     cardAssetsFolder: cardAssetsFolder,
     blobDataFolder: blobDataFolder,
     guestSignatureFolder: guestSignatureFolder,
-    guestPhotoFolder: guestPhotoFolder
+    guestPhotoFolder: guestPhotoFolder,
+    permitPhotoFolder: permitPhotoFolder
+  };
+}
+
+function savePermitPhotoToDrive_(photoData, safeLabel, dateStr) {
+  var raw = String(photoData || '').trim();
+  if (!raw) {
+    return { ok: false, error: 'Foto bukti pengajuan izin wajib dilengkapi.' };
+  }
+  var mimeType = 'image/jpeg';
+  var cleanBase64 = raw;
+  var match = raw.match(/^data:([^;]+);base64,(.+)$/);
+  if (match) {
+    mimeType = match[1];
+    cleanBase64 = match[2];
+  }
+  var bytes;
+  try {
+    bytes = Utilities.base64Decode(cleanBase64);
+  } catch (decodeErr) {
+    return { ok: false, error: 'Format base64 foto pengajuan izin tidak valid.' };
+  }
+  if (!bytes || bytes.length < 200) {
+    return { ok: false, error: 'Ukuran foto pengajuan izin terlalu kecil atau rusak.' };
+  }
+  var driveRes = ensureDriveFolders_(true);
+  if (!driveRes.ok || !driveRes.permitPhotoFolder) {
+    return { ok: false, error: driveRes.error || 'Folder foto izin di Drive belum siap.' };
+  }
+  var ext = mimeType.indexOf('png') >= 0 ? 'png' : mimeType.indexOf('webp') >= 0 ? 'webp' : 'jpg';
+  var safeName = sanitizeDriveName_(safeLabel || 'Izin') || 'Izin';
+  var fileName = String(dateStr || nowWibParts_().date) + ' - ' + safeName + ' - ' + String(Date.now()).slice(-5) + '.' + ext;
+  var blob = Utilities.newBlob(bytes, mimeType, fileName);
+  var file = driveRes.permitPhotoFolder.createFile(blob);
+  var fileId = file.getId();
+  return {
+    ok: true,
+    fileId: fileId,
+    photoUrl: 'gas-photo://' + fileId,
+    fileName: fileName
   };
 }
 
@@ -844,7 +889,8 @@ function provisionDatabaseResources_(payload, actor) {
       '04_Logo_TTD_dan_Aset_Kartu',
       '05_Data_Sistem_Teks',
       '06_Tanda_Tangan_Tamu_Sekolah',
-      '07_Foto_Tamu_Sekolah'
+      '07_Foto_Tamu_Sekolah',
+      '08_Foto_Izin_Presensi'
     ],
     message:
       'Database Google Sheets ("' + ss.getName() + '") & Folder Drive ("' + driveRes.rootFolder.getName() + '") beserta subfolder aset, wajah & tanda tangan tamu siap digunakan!'
@@ -2257,6 +2303,8 @@ function handleSync_(ss, params) {
           status: a.status,
           method: a.method || 'FACE_SCAN',
           notes: a.notes || '',
+          photoFileId: a.photoFileId ? String(a.photoFileId) : '',
+          photoUrl: a.photoUrl ? String(a.photoUrl) : (a.photoFileId ? ('gas-photo://' + a.photoFileId) : ''),
           createdAt: a.createdAt || '',
           updatedAt: a.diubah_pada || '',
           diubah_pada: a.diubah_pada || '',
@@ -2851,6 +2899,8 @@ function handleBatchStudentAttendance_(ss, scans, actor) {
       status: attStatus,
       method: item.method || 'FACE_SCAN',
       notes: item.notes || '',
+      photoFileId: '',
+      photoUrl: '',
       clientScanId: item.clientScanId || '',
       createdAt: parts.iso,
       diubah_pada: parts.iso,
@@ -2859,6 +2909,9 @@ function handleBatchStudentAttendance_(ss, scans, actor) {
 
     appendObjectRow_(sesCtx.sheet, targetSes.sheetName, record);
     sesCtx.alreadyToday[String(student.id)] = record;
+    if (cScanId) {
+      sesCtx.seenClientScanIds[cScanId] = record;
+    }
     addedCount++;
 
     results.push({
@@ -2907,6 +2960,7 @@ function handleManualStudentAttendance_(ss, payload, actor) {
   var studentId = String(payload.studentId || '');
   var targetStatus = String(payload.status || 'Hadir');
   var notes = String(payload.notes || '');
+  var photoData = String(payload.photoBase64 || payload.photoDataUrl || '').trim();
   var parts = nowWibParts_();
   var targetDate = String(payload.date || parts.date);
 
@@ -2938,16 +2992,46 @@ function handleManualStudentAttendance_(ss, payload, actor) {
     }
   }
 
+  var isPermitStatus = (targetStatus === 'Izin' || targetStatus === 'Sakit');
+  if (isPermitStatus && !photoData && !(existing && (existing.photoFileId || existing.photoUrl))) {
+    return {
+      success: false,
+      mutated: false,
+      error: 'Pengajuan ' + targetStatus + ' siswa wajib dilengkapi foto bukti/surat izin.'
+    };
+  }
+
+  var savedPhotoFileId = existing ? String(existing.photoFileId || '') : '';
+  var savedPhotoUrl = existing ? String(existing.photoUrl || '') : '';
+  if (photoData) {
+    var photoRes = savePermitPhotoToDrive_(photoData, 'Siswa - ' + student.name + ' - ' + targetStatus, targetDate);
+    if (!photoRes.ok) {
+      return { success: false, mutated: false, error: photoRes.error || 'Gagal menyimpan foto bukti izin siswa.' };
+    }
+    if (savedPhotoFileId) {
+      trashDriveFileSafely_(savedPhotoFileId);
+    }
+    savedPhotoFileId = photoRes.fileId;
+    savedPhotoUrl = photoRes.photoUrl;
+  }
+
   if (existing) {
     var upd = updateRowCellsById_(attSheet, targetSession.sheetName, existing.id, {
       status: targetStatus,
       notes: notes || existing.notes || '',
+      photoFileId: savedPhotoFileId,
+      photoUrl: savedPhotoUrl,
       method: 'MANUAL',
       updatedBy: actor
     }, payload.expectedUpdatedAt);
     if (!upd.success) return { success: false, mutated: false, conflict: upd.conflict, error: upd.error };
-    writeAuditLog_(ss, actor, 'UPDATE', targetSession.sheetName, existing.id, 'Koreksi status ' + student.name + ' (' + targetSession.name + ') -> ' + targetStatus);
-    return { success: true, message: 'Status presensi ' + student.name + ' (' + targetSession.name + ') diperbarui menjadi ' + targetStatus };
+    writeAuditLog_(ss, actor, 'UPDATE', targetSession.sheetName, existing.id, 'Koreksi status ' + student.name + ' (' + targetSession.name + ') -> ' + targetStatus + (savedPhotoFileId ? ' [Foto Drive]' : ''));
+    return {
+      success: true,
+      photoFileId: savedPhotoFileId,
+      photoUrl: savedPhotoUrl,
+      message: 'Status presensi ' + student.name + ' (' + targetSession.name + ') diperbarui menjadi ' + targetStatus
+    };
   }
 
   var newId = generateId_('satt');
@@ -2965,14 +3049,21 @@ function handleManualStudentAttendance_(ss, payload, actor) {
     status: targetStatus,
     method: 'MANUAL',
     notes: notes,
+    photoFileId: savedPhotoFileId,
+    photoUrl: savedPhotoUrl,
     clientScanId: '',
     createdAt: parts.iso,
     diubah_pada: parts.iso,
     updatedBy: actor
   });
 
-  writeAuditLog_(ss, actor, 'CREATE', targetSession.sheetName, newId, 'Presensi manual ' + student.name + ' (' + targetSession.name + ': ' + targetStatus + ')');
-  return { success: true, message: 'Presensi manual ' + student.name + ' pada ' + targetSession.name + ' tersimpan.' };
+  writeAuditLog_(ss, actor, 'CREATE', targetSession.sheetName, newId, 'Presensi manual ' + student.name + ' (' + targetSession.name + ': ' + targetStatus + ')' + (savedPhotoFileId ? ' [Foto Drive]' : ''));
+  return {
+    success: true,
+    photoFileId: savedPhotoFileId,
+    photoUrl: savedPhotoUrl,
+    message: 'Presensi manual ' + student.name + ' pada ' + targetSession.name + ' tersimpan.'
+  };
 }
 
 function handleTeacherAttendance_(ss, payload, actor) {
@@ -3066,6 +3157,8 @@ function handleTeacherAttendance_(ss, payload, actor) {
       accuracyMeters: geoCheckIn.accuracyMeters !== '' ? geoCheckIn.accuracyMeters : '',
       gpsStatus: geoCheckIn.gpsStatus || 'VALID',
       notes: String(payload.notes || ''),
+      photoFileId: '',
+      photoUrl: '',
       createdAt: parts.iso,
       diubah_pada: parts.iso,
       updatedBy: actor
@@ -3155,6 +3248,23 @@ function handleTeacherAttendance_(ss, payload, actor) {
       return { success: false, mutated: false, error: 'Presensi ' + targetSession.name + ' hari ini sudah tercatat (' + todayRow.status + '). Tidak dapat mengajukan izin ganda di sesi ini.' };
     }
     var permitType = payload.permitType === 'Sakit' ? 'Sakit' : 'Izin';
+    var permitPhotoData = String(payload.photoBase64 || payload.photoDataUrl || '').trim();
+    if (!permitPhotoData) {
+      return {
+        success: false,
+        mutated: false,
+        error: 'Pengajuan ' + permitType + ' guru wajib dilengkapi foto bukti/surat izin.'
+      };
+    }
+    var savedTeacherPhoto = savePermitPhotoToDrive_(permitPhotoData, 'Guru - ' + teacherName + ' - ' + permitType, parts.date);
+    if (!savedTeacherPhoto.ok) {
+      return {
+        success: false,
+        mutated: false,
+        error: savedTeacherPhoto.error || 'Gagal menyimpan foto pengajuan izin guru.'
+      };
+    }
+
     var pId = generateId_('tatt');
     appendObjectRow_(attSheet, targetSession.sheetName, {
       id: pId,
@@ -3175,15 +3285,26 @@ function handleTeacherAttendance_(ss, payload, actor) {
       accuracyMeters: '',
       gpsStatus: '',
       notes: String(payload.notes || ''),
+      photoFileId: savedTeacherPhoto.fileId,
+      photoUrl: savedTeacherPhoto.photoUrl,
       createdAt: parts.iso,
       diubah_pada: parts.iso,
       updatedBy: actor
     });
 
-    writeAuditLog_(ss, actor, 'TEACHER_PERMIT', targetSession.sheetName, pId, teacherName + ' mengajukan ' + permitType + ' pada ' + targetSession.name);
+    writeAuditLog_(
+      ss,
+      actor,
+      'TEACHER_PERMIT',
+      targetSession.sheetName,
+      pId,
+      teacherName + ' mengajukan ' + permitType + ' pada ' + targetSession.name + ' [Foto Drive: ' + savedTeacherPhoto.fileName + ']'
+    );
     return {
       success: true,
-      message: 'Pengajuan ' + permitType + ' (' + targetSession.name + ') berhasil disimpan.'
+      photoFileId: savedTeacherPhoto.fileId,
+      photoUrl: savedTeacherPhoto.photoUrl,
+      message: 'Pengajuan ' + permitType + ' (' + targetSession.name + ') dan foto bukti berhasil disimpan.'
     };
   }
 
@@ -4906,6 +5027,8 @@ function handleGetTeacherHistory_(ss, params) {
         accuracyMeters: row.accuracyMeters !== '' && row.accuracyMeters !== undefined ? Number(row.accuracyMeters) : undefined,
         gpsStatus: row.gpsStatus || undefined,
         notes: row.notes || '',
+        photoFileId: row.photoFileId ? String(row.photoFileId) : '',
+        photoUrl: row.photoUrl ? String(row.photoUrl) : (row.photoFileId ? ('gas-photo://' + row.photoFileId) : ''),
         createdAt: row.createdAt || '',
         updatedAt: row.diubah_pada || '',
         updatedBy: row.updatedBy || ''
@@ -4979,7 +5102,9 @@ function handleGetTeacherRecap_(ss, params) {
         distanceMeters: r.distanceMeters !== '' && r.distanceMeters !== undefined ? Number(r.distanceMeters) : undefined,
         accuracyMeters: r.accuracyMeters !== '' && r.accuracyMeters !== undefined ? Number(r.accuracyMeters) : undefined,
         gpsStatus: r.gpsStatus || undefined,
-        notes: r.notes || ''
+        notes: r.notes || '',
+        photoFileId: r.photoFileId ? String(r.photoFileId) : '',
+        photoUrl: r.photoUrl ? String(r.photoUrl) : (r.photoFileId ? ('gas-photo://' + r.photoFileId) : '')
       });
     }
   }
@@ -5049,7 +5174,9 @@ function handleGetTeacherRecap_(ss, params) {
       latestStatus: latest ? latest.status : 'Belum Presensi',
       latestMethod: latest ? latest.method : null,
       latestSessionName: latest ? latest.sessionName : null,
-      notes: latest ? latest.notes : null
+      notes: latest ? latest.notes : null,
+      latestPhotoFileId: latest ? (latest.photoFileId || '') : '',
+      latestPhotoUrl: latest ? (latest.photoUrl || '') : ''
     };
   });
 
@@ -5115,6 +5242,8 @@ function handleGetStudentRecap_(ss, params) {
       status: a.status,
       method: a.method || '',
       notes: a.notes || '',
+      photoFileId: a.photoFileId ? String(a.photoFileId) : '',
+      photoUrl: a.photoUrl ? String(a.photoUrl) : (a.photoFileId ? ('gas-photo://' + a.photoFileId) : ''),
       createdAt: a.createdAt || '',
       updatedAt: a.diubah_pada || '',
       diubah_pada: a.diubah_pada || '',
@@ -5181,6 +5310,146 @@ function handleGetStudentRecap_(ss, params) {
     records: allRecords,
     studentSummaries: studentSummaries,
     classSummaries: classSummaries
+  };
+}
+
+function handleGetPermitsList_(ss, params) {
+  var startDate = String(params.startDate || '').trim();
+  var endDate = String(params.endDate || '').trim();
+  var targetDate = String(params.date || '').trim();
+  var month = String(params.month || '').trim();
+  if (targetDate) {
+    startDate = targetDate;
+    endDate = targetDate;
+  } else if (month && !startDate && !endDate) {
+    startDate = month + '-01';
+    endDate = month + '-31';
+  }
+
+  var personTypeFilter = String(params.personType || 'all').trim().toLowerCase();
+  var statusFilter = String(params.status || 'ALL').trim();
+
+  var teacherMap = {};
+  var teachers = readActiveRows_(ss, 'Teachers');
+  for (var t = 0; t < teachers.length; t++) {
+    teacherMap[String(teachers[t].id)] = teachers[t];
+  }
+
+  var classMap = {};
+  var classes = readActiveRows_(ss, 'Classes');
+  for (var c = 0; c < classes.length; c++) {
+    classMap[String(classes[c].id)] = classes[c].name;
+  }
+
+  var studentMap = {};
+  var students = readActiveRows_(ss, 'Students');
+  for (var s = 0; s < students.length; s++) {
+    studentMap[String(students[s].id)] = students[s];
+  }
+
+  var items = [];
+
+  if (personTypeFilter === 'all' || personTypeFilter === 'teacher') {
+    var tRows = readAttendanceAcrossSessionSheets_(ss, 'teacher', '');
+    for (var ti = 0; ti < tRows.length; ti++) {
+      var tr = tRows[ti];
+      if (tr.status !== 'Izin' && tr.status !== 'Sakit') continue;
+      var tDate = String(tr.date || '').trim();
+      if (startDate && tDate < startDate) continue;
+      if (endDate && tDate > endDate) continue;
+      if (statusFilter !== 'ALL' && tr.status !== statusFilter) continue;
+      var tObj = teacherMap[String(tr.teacherId)] || null;
+      var tFileId = tr.photoFileId ? String(tr.photoFileId) : '';
+      var tPhotoUrl = tr.photoUrl ? String(tr.photoUrl) : (tFileId ? ('gas-photo://' + tFileId) : '');
+      items.push({
+        id: tr.id,
+        personType: 'teacher',
+        personId: tr.teacherId || '',
+        personName: tr.nama || (tObj ? tObj.name : '') || 'Guru',
+        identifier: String(tr.nip || (tObj ? tObj.nip : '') || ''),
+        subLabel: String(tr.subject || (tObj ? tObj.subject : '') || 'Guru'),
+        classId: '',
+        sessionId: tr.sessionId || '',
+        sessionName: tr.sessionName || '',
+        date: tDate,
+        timeIn: String(tr.timeIn || ''),
+        status: tr.status,
+        method: tr.method || 'MANUAL',
+        notes: tr.notes || '',
+        photoFileId: tFileId,
+        photoUrl: tPhotoUrl,
+        updatedBy: tr.updatedBy || ''
+      });
+    }
+  }
+
+  if (personTypeFilter === 'all' || personTypeFilter === 'student') {
+    var sRows = readAttendanceAcrossSessionSheets_(ss, 'student', '');
+    for (var si = 0; si < sRows.length; si++) {
+      var sr = sRows[si];
+      if (sr.status !== 'Izin' && sr.status !== 'Sakit') continue;
+      var sDate = String(sr.date || '').trim();
+      if (startDate && sDate < startDate) continue;
+      if (endDate && sDate > endDate) continue;
+      if (statusFilter !== 'ALL' && sr.status !== statusFilter) continue;
+      var sObj = studentMap[String(sr.studentId)] || null;
+      var resolvedClassName = String(sr.className || (sObj ? classMap[String(sObj.classId)] : '') || '');
+      var sFileId = sr.photoFileId ? String(sr.photoFileId) : '';
+      var sPhotoUrl = sr.photoUrl ? String(sr.photoUrl) : (sFileId ? ('gas-photo://' + sFileId) : '');
+      items.push({
+        id: sr.id,
+        personType: 'student',
+        personId: sr.studentId || '',
+        personName: sr.nama || (sObj ? sObj.name : '') || 'Siswa',
+        identifier: String(sr.nis || (sObj ? sObj.nis : '') || ''),
+        subLabel: resolvedClassName || 'Siswa',
+        classId: String(sr.classId || (sObj ? sObj.classId : '') || ''),
+        sessionId: sr.sessionId || '',
+        sessionName: sr.sessionName || '',
+        date: sDate,
+        timeIn: String(sr.timeIn || ''),
+        status: sr.status,
+        method: sr.method || 'MANUAL',
+        notes: sr.notes || '',
+        photoFileId: sFileId,
+        photoUrl: sPhotoUrl,
+        updatedBy: sr.updatedBy || ''
+      });
+    }
+  }
+
+  items.sort(function (a, b) {
+    var dCmp = String(b.date || '').localeCompare(String(a.date || ''));
+    if (dCmp !== 0) return dCmp;
+    return String(b.timeIn || '').localeCompare(String(a.timeIn || ''));
+  });
+
+  var teacherCount = 0;
+  var studentCount = 0;
+  var izinCount = 0;
+  var sakitCount = 0;
+  var withPhotoCount = 0;
+  for (var k = 0; k < items.length; k++) {
+    if (items[k].personType === 'teacher') teacherCount++;
+    else studentCount++;
+    if (items[k].status === 'Izin') izinCount++;
+    else if (items[k].status === 'Sakit') sakitCount++;
+    if (items[k].photoFileId || items[k].photoUrl) withPhotoCount++;
+  }
+
+  return {
+    success: true,
+    startDate: startDate || null,
+    endDate: endDate || null,
+    summary: {
+      total: items.length,
+      teacherCount: teacherCount,
+      studentCount: studentCount,
+      izinCount: izinCount,
+      sakitCount: sakitCount,
+      withPhotoCount: withPhotoCount
+    },
+    data: items
   };
 }
 

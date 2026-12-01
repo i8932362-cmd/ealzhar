@@ -46,6 +46,8 @@ import {
   parseCameraError,
   isMobileCameraDevice,
   resolveNextDesktopCameraDeviceId,
+  listVideoInputDevices,
+  getStreamDeviceInfo,
 } from '../../lib/faceDetection.ts';
 
 interface GuestBookViewProps {
@@ -140,12 +142,19 @@ export const GuestBookView: React.FC<GuestBookViewProps> = ({
   const [showLiveCameraModal, setShowLiveCameraModal] = useState(false);
   const [guestCamActive, setGuestCamActive] = useState(false);
   const [guestCamRequesting, setGuestCamRequesting] = useState(false);
-  const [guestCamError, setGuestCamError] = useState<{ title: string; message: string } | null>(null);
+  const [guestCamError, setGuestCamError] = useState<{
+    title: string;
+    message: string;
+    needsTapToRequest?: boolean;
+    isBlockedInIframe?: boolean;
+  } | null>(null);
   const [guestCamFacingMode, setGuestCamFacingMode] = useState<'user' | 'environment'>(() =>
     isMobileCameraDevice() ? 'environment' : 'user'
   );
   const [guestCamNeedsPlayTap, setGuestCamNeedsPlayTap] = useState(false);
   const [guestCamStream, setGuestCamStream] = useState<MediaStream | null>(null);
+  const [guestVideoDevices, setGuestVideoDevices] = useState<MediaDeviceInfo[]>([]);
+  const [guestActiveDeviceId, setGuestActiveDeviceId] = useState<string>('');
   const guestVideoRef = useRef<HTMLVideoElement | null>(null);
   const guestStreamRef = useRef<MediaStream | null>(null);
   const guestCamExpectedRef = useRef(false);
@@ -426,6 +435,10 @@ export const GuestBookView: React.FC<GuestBookViewProps> = ({
       }
       guestStreamRef.current = stream;
       setGuestCamStream(stream);
+      setGuestActiveDeviceId(getStreamDeviceInfo(stream).deviceId || '');
+      void listVideoInputDevices().then((devs) => {
+        if (guestCamExpectedRef.current) setGuestVideoDevices(devs);
+      });
       if (guestVideoRef.current) {
         const attachRes = await attachStreamToVideo(guestVideoRef.current, stream);
         if (!guestCamExpectedRef.current) {
@@ -1365,12 +1378,22 @@ export const GuestBookView: React.FC<GuestBookViewProps> = ({
                   <div className="p-5 text-center space-y-3 max-w-sm">
                     <Camera className="w-9 h-9 text-teal-400 mx-auto" />
                     {guestCamError && (
-                      <div className="p-3 rounded-xl bg-red-950/80 border border-red-800 text-left text-xs text-red-200 space-y-1">
+                      <div className="p-3 rounded-xl bg-red-950/80 border border-red-800 text-left text-xs text-red-200 space-y-1.5">
                         <div className="font-bold">{guestCamError.title}</div>
                         <div>{guestCamError.message}</div>
                       </div>
                     )}
                     <div className="flex flex-wrap items-center justify-center gap-2">
+                      {guestCamError?.isBlockedInIframe && typeof window !== 'undefined' && (
+                        <a
+                          href={window.location.href}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold cursor-pointer"
+                        >
+                          Buka di Tab Baru
+                        </a>
+                      )}
                       <button
                         type="button"
                         onClick={() => void startGuestLiveCamera(guestCamFacingMode)}
@@ -1387,12 +1410,32 @@ export const GuestBookView: React.FC<GuestBookViewProps> = ({
                         }}
                         className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold cursor-pointer"
                       >
-                        Gunakan Kamera Sistem / File
+                        Pilih File Foto
                       </button>
                     </div>
                   </div>
                 )}
               </div>
+
+              {guestVideoDevices.length > 1 && (
+                <select
+                  aria-label="Pilih kamera laptop/perangkat"
+                  value={guestActiveDeviceId}
+                  onChange={(e) => {
+                    const chosenId = e.target.value;
+                    if (chosenId) {
+                      void startGuestLiveCamera(guestCamFacingMode, chosenId);
+                    }
+                  }}
+                  className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200"
+                >
+                  {guestVideoDevices.map((dev, idx) => (
+                    <option key={dev.deviceId} value={dev.deviceId}>
+                      {dev.label || `Kamera ${idx + 1}`}
+                    </option>
+                  ))}
+                </select>
+              )}
 
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <button
