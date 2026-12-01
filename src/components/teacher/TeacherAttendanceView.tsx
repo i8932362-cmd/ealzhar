@@ -332,18 +332,32 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
     setEarlyCheckoutAutoEnabled(false);
   }, [activeTeacherSession?.id]);
 
-  // Strict per-session isolation: todayRecord only matches the currently active teacher session!
+  // Sessionless Izin / Sakit for today applies independently of any session
+  const todayPermitRecord = useMemo(
+    () =>
+      history.find(
+        (h) =>
+          h.date === todayStr &&
+          (h.status === 'Izin' || h.status === 'Sakit') &&
+          !h.sessionId
+      ),
+    [history, todayStr]
+  );
+
+  // Strict per-session isolation for check-in/out; sessionless Izin/Sakit also counts for today
   const todayRecord = useMemo(() => {
+    if (todayPermitRecord) return todayPermitRecord;
     if (!activeTeacherSession) return undefined;
     return history.find(
       (h) => h.date === todayStr && String(h.sessionId || '') === String(activeTeacherSession.id)
     );
-  }, [history, todayStr, activeTeacherSession]);
+  }, [history, todayStr, activeTeacherSession, todayPermitRecord]);
 
   const checkOutTime = activeTeacherSession?.endTime || settings?.checkOutTime || '15:00';
 
   const activeAutoSession: 'outsideSession' | 'checkIn' | 'checkOut' | 'waitingCheckOut' | 'completed' =
     useMemo(() => {
+      if (todayPermitRecord) return 'completed';
       if (!activeTeacherSession) return 'outsideSession';
       if (!todayRecord) return 'checkIn';
       if (todayRecord.status === 'Izin' || todayRecord.status === 'Sakit' || todayRecord.timeOut) {
@@ -353,7 +367,7 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
         return wibNowHhMm >= checkOutTime || earlyCheckoutAutoEnabled ? 'checkOut' : 'waitingCheckOut';
       }
       return 'checkIn';
-    }, [activeTeacherSession, todayRecord, wibNowHhMm, checkOutTime, earlyCheckoutAutoEnabled]);
+    }, [todayPermitRecord, activeTeacherSession, todayRecord, wibNowHhMm, checkOutTime, earlyCheckoutAutoEnabled]);
 
   const activeLocationsCount = useMemo(() => locations.filter((l) => l.isActive).length, [locations]);
   const isInsideRadius =
@@ -1224,21 +1238,23 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
               <div className="inline-flex flex-wrap items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 text-slate-100 font-bold border border-slate-700 text-left">
                 <Clock className="w-3.5 h-3.5 text-indigo-400 flex-shrink-0" />
                 <span>
-                  {!activeTeacherSession
-                    ? nextTeacherSession
-                      ? `Di Luar Jam Sesi • Berikutnya: ${nextTeacherSession.name} (${nextTeacherSession.startTime}–${nextTeacherSession.endTime} WIB)`
-                      : `Di Luar Jadwal Sesi Guru (${wibNowHhMm} WIB)`
-                    : activeAutoSession === 'checkIn'
-                      ? `Sesi ${activeTeacherSession.name} (${activeTeacherSession.startTime}–${activeTeacherSession.endTime} WIB • Batas ${activeTeacherSession.lateCutoffTime} WIB) • Auto Masuk`
-                      : activeAutoSession === 'checkOut'
-                        ? `Sesi ${activeTeacherSession.name}: Auto Pulang Aktif`
-                        : activeAutoSession === 'waitingCheckOut'
-                          ? `${activeTeacherSession.name}: Sudah Masuk (${todayRecord?.timeIn} WIB) • Pulang ${checkOutTime} WIB`
-                          : `Sesi ${activeTeacherSession.name}: Presensi Selesai`}
+                  {todayPermitRecord
+                    ? `Tercatat ${todayPermitRecord.status} Hari Ini (${todayStr}) • Tanpa Sesi`
+                    : !activeTeacherSession
+                      ? nextTeacherSession
+                        ? `Di Luar Jam Sesi • Berikutnya: ${nextTeacherSession.name} (${nextTeacherSession.startTime}–${nextTeacherSession.endTime} WIB)`
+                        : `Di Luar Jadwal Sesi Guru (${wibNowHhMm} WIB)`
+                      : activeAutoSession === 'checkIn'
+                        ? `Sesi ${activeTeacherSession.name} (${activeTeacherSession.startTime}–${activeTeacherSession.endTime} WIB • Batas ${activeTeacherSession.lateCutoffTime} WIB) • Auto Masuk`
+                        : activeAutoSession === 'checkOut'
+                          ? `Sesi ${activeTeacherSession.name}: Auto Pulang Aktif`
+                          : activeAutoSession === 'waitingCheckOut'
+                            ? `${activeTeacherSession.name}: Sudah Masuk (${todayRecord?.timeIn} WIB) • Pulang ${checkOutTime} WIB`
+                            : `Sesi ${activeTeacherSession.name}: Presensi Selesai`}
                 </span>
               </div>
 
-              {activeTeacherSession && (
+              {activeTeacherSession && !todayPermitRecord && (
                 <span className="px-2.5 py-1 rounded-lg bg-slate-800/90 text-emerald-300 border border-slate-700 font-mono text-[10px] font-bold">
                   Sheet: {activeTeacherSession.sheetName}
                 </span>
@@ -1476,31 +1492,48 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
           <div className="grid grid-cols-2 gap-4">
             <button
               onClick={() => void handleAttendanceSubmit('checkIn')}
-              disabled={!activeTeacherSession || isSubmitting || Boolean(todayRecord && todayRecord.timeIn)}
+              disabled={
+                !activeTeacherSession ||
+                isSubmitting ||
+                Boolean(todayPermitRecord) ||
+                Boolean(todayRecord && todayRecord.timeIn)
+              }
               className="py-4 px-6 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm shadow-lg shadow-emerald-600/20 disabled:opacity-50 transition text-center"
             >
               <div className="text-base">Presensi Masuk</div>
               <div className="text-[11px] font-normal opacity-80 mt-0.5">
-                {!activeTeacherSession
-                  ? 'Di luar jam sesi guru'
-                  : todayRecord?.timeIn
-                    ? `Sudah Masuk (${todayRecord.timeIn} WIB)`
-                    : `Sesi ${activeTeacherSession.name}`}
+                {todayPermitRecord
+                  ? `Tercatat ${todayPermitRecord.status} Hari Ini`
+                  : !activeTeacherSession
+                    ? 'Di luar jam sesi guru'
+                    : todayRecord?.timeIn
+                      ? `Sudah Masuk (${todayRecord.timeIn} WIB)`
+                      : `Sesi ${activeTeacherSession.name}`}
               </div>
             </button>
 
             <button
               onClick={() => void handleAttendanceSubmit('checkOut')}
-              disabled={!activeTeacherSession || isSubmitting || !todayRecord || Boolean(todayRecord?.timeOut)}
+              disabled={
+                !activeTeacherSession ||
+                isSubmitting ||
+                Boolean(todayPermitRecord) ||
+                !todayRecord ||
+                todayRecord.status === 'Izin' ||
+                todayRecord.status === 'Sakit' ||
+                Boolean(todayRecord?.timeOut)
+              }
               className="py-4 px-6 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm shadow-lg shadow-blue-600/20 disabled:opacity-50 transition text-center"
             >
               <div className="text-base">Presensi Pulang</div>
               <div className="text-[11px] font-normal opacity-80 mt-0.5">
-                {!activeTeacherSession
-                  ? 'Di luar jam sesi guru'
-                  : todayRecord?.timeOut
-                    ? `Sudah Pulang (${todayRecord.timeOut} WIB)`
-                    : 'Klik saat jam pulang'}
+                {todayPermitRecord
+                  ? `Tercatat ${todayPermitRecord.status} Hari Ini`
+                  : !activeTeacherSession
+                    ? 'Di luar jam sesi guru'
+                    : todayRecord?.timeOut
+                      ? `Sudah Pulang (${todayRecord.timeOut} WIB)`
+                      : 'Klik saat jam pulang'}
               </div>
             </button>
           </div>
@@ -1874,7 +1907,7 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
           <div className="w-full max-w-md max-h-[92dvh] overflow-y-auto rounded-3xl bg-white dark:bg-slate-900 p-5 sm:p-8 shadow-2xl border border-slate-200 dark:border-slate-800 animate-in zoom-in-95">
             <h3 className="text-base font-bold text-slate-900 dark:text-white">Pengajuan Izin / Sakit Guru</h3>
             <p className="text-xs text-slate-500 mb-4">
-              Cukup pilih tanggal izin atau sakit dan lengkapi foto bukti untuk diperiksa Kepala Sekolah.
+              Tidak terikat dengan sesi — cukup pilih tanggal izin atau sakit dan lengkapi foto bukti untuk diperiksa Kepala Sekolah.
             </p>
 
             {permitError && (

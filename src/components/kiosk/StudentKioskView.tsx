@@ -129,10 +129,22 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
     [sessions, activeStudentSession, wibNowHhMm]
   );
 
+  // Strict active-session attendance used for duplicate scan checks
   const sessionTodayAttendance = useMemo(() => {
     if (!activeStudentSession) return [];
     return todayAttendance.filter(
-      (a) => !a.sessionId || String(a.sessionId) === String(activeStudentSession.id)
+      (a) => String(a.sessionId || '') === String(activeStudentSession.id)
+    );
+  }, [todayAttendance, activeStudentSession]);
+
+  // Display list includes active session scans plus sessionless Izin/Sakit records for today
+  const displayTodayAttendance = useMemo(() => {
+    return todayAttendance.filter(
+      (a) =>
+        !a.sessionId ||
+        a.status === 'Izin' ||
+        a.status === 'Sakit' ||
+        (activeStudentSession && String(a.sessionId) === String(activeStudentSession.id))
     );
   }, [todayAttendance, activeStudentSession]);
 
@@ -1542,20 +1554,20 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 {activeStudentSession
-                  ? `Total ${sessionTodayAttendance.length} siswa tercatat di Sheet "${activeStudentSession.sheetName}"`
-                  : 'Menunggu sesi presensi siswa aktif (sinkron otomatis).'}
+                  ? `Total ${displayTodayAttendance.length} siswa tercatat (${activeStudentSession.name} & Izin/Sakit Harian)`
+                  : `${displayTodayAttendance.length} catatan Izin/Sakit hari ini (di luar jam sesi scan)`}
               </p>
             </div>
 
             <div className="space-y-2 max-h-[380px] overflow-y-auto pr-1">
-              {sessionTodayAttendance.length === 0 ? (
+              {displayTodayAttendance.length === 0 ? (
                 <div className="py-10 text-center text-slate-400 text-xs">
                   {activeStudentSession
                     ? `Belum ada siswa yang presensi pada sesi ${activeStudentSession.name} hari ini.`
-                    : 'Tidak ada sesi presensi siswa yang sedang aktif.'}
+                    : 'Tidak ada sesi scan aktif maupun catatan Izin/Sakit hari ini.'}
                 </div>
               ) : (
-                sessionTodayAttendance.map((item) => (
+                displayTodayAttendance.map((item) => (
                   <div
                     key={item.id}
                     className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800 flex items-center justify-between transition hover:border-slate-300 dark:hover:border-slate-700"
@@ -1705,7 +1717,7 @@ const ManualAttendanceModal: React.FC<{
         <h3 className="text-lg font-bold text-slate-900 dark:text-white">Presensi Manual Petugas</h3>
         <p className="text-xs text-slate-500 mb-5">
           {isPermitStatus
-            ? 'Pengajuan Izin / Sakit cukup memilih tanggal dan wajib dilengkapi foto bukti.'
+            ? 'Pengajuan Izin / Sakit tidak terikat sesi — cukup pilih tanggal dan wajib dilengkapi foto bukti.'
             : 'Tercatat ke Sheet khusus sesi yang dipilih dan masuk ke sheet Log.'}
         </p>
 

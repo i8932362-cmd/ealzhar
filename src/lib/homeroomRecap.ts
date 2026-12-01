@@ -312,7 +312,13 @@ export function buildDailyAttendanceIndex(
   for (const rec of records) {
     if (!rec || !classStudentIds.has(rec.studentId)) continue;
     if (!isValidIsoDate(rec.date)) continue;
-    if (sessionFilter !== 'ALL' && String(rec.sessionId || '') !== sessionFilter) continue;
+    if (
+      sessionFilter !== 'ALL' &&
+      String(rec.sessionId || '') !== sessionFilter &&
+      !( !rec.sessionId && (rec.status === 'Izin' || rec.status === 'Sakit') )
+    ) {
+      continue;
+    }
 
     const key = `${rec.date}|${rec.studentId}`;
     const bucket = grouped.get(key);

@@ -1742,7 +1742,7 @@ function readAttendanceAcrossSessionSheets_(ss, targetType, optionalSessionId) {
     }
   }
 
-  // Also include legacy sheet records only when no specific sessionId filter is applied
+  // Also include sessionless/legacy sheet records only when no specific sessionId filter is applied
   if (!optionalSessionId) {
     var legacyName = targetType === 'teacher' ? 'TeacherAttendance' : 'StudentAttendance';
     if (ss.getSheetByName(legacyName)) {
@@ -1751,7 +1751,12 @@ function readAttendanceAcrossSessionSheets_(ss, targetType, optionalSessionId) {
         var lrec = legacyRows[lr];
         if (seenIds[String(lrec.id)]) continue;
         seenIds[String(lrec.id)] = true;
-        if (!lrec.sessionName) lrec.sessionName = 'Riwayat Umum';
+        if (!lrec.sessionId) lrec.sessionId = '';
+        if (!lrec.sessionName) {
+          lrec.sessionName = (lrec.status === 'Izin' || lrec.status === 'Sakit')
+            ? 'Tanpa Sesi'
+            : 'Riwayat Umum';
+        }
         rows.push(lrec);
       }
     }
@@ -2283,37 +2288,49 @@ function handleSync_(ss, params) {
   var activeTeacherSession = resolveActiveSession_(sessions, 'teacher', parts.hhmm);
 
   var todayAttendance = [];
+  var seenTodayAttIds = {};
+  function pushTodayStudentRec_(a, fallbackSessionId, fallbackSessionName) {
+    if (!a || String(a.date) !== parts.date) return;
+    if (seenTodayAttIds[String(a.id)]) return;
+    seenTodayAttIds[String(a.id)] = true;
+    todayAttendance.push({
+      id: a.id,
+      sessionId: a.sessionId || fallbackSessionId || '',
+      sessionName: a.sessionName || fallbackSessionName || ((a.status === 'Izin' || a.status === 'Sakit') ? 'Tanpa Sesi' : ''),
+      studentId: a.studentId,
+      studentName: a.nama,
+      studentNis: String(a.nis || ''),
+      classId: a.classId || '',
+      className: a.className || '',
+      date: String(a.date),
+      timeIn: String(a.timeIn || ''),
+      status: a.status,
+      method: a.method || 'FACE_SCAN',
+      notes: a.notes || '',
+      photoFileId: a.photoFileId ? String(a.photoFileId) : '',
+      photoUrl: a.photoUrl ? String(a.photoUrl) : (a.photoFileId ? ('gas-photo://' + a.photoFileId) : ''),
+      createdAt: a.createdAt || '',
+      updatedAt: a.diubah_pada || '',
+      diubah_pada: a.diubah_pada || '',
+      updatedBy: a.updatedBy || ''
+    });
+  }
+
   if (activeStudentSession && activeStudentSession.sheetName) {
     ensureSessionSheet_(ss, activeStudentSession);
     var studentAttSessionRows = readActiveRows_(ss, activeStudentSession.sheetName);
     for (var i = 0; i < studentAttSessionRows.length; i++) {
-      var a = studentAttSessionRows[i];
-      if (String(a.date) === parts.date) {
-        todayAttendance.push({
-          id: a.id,
-          sessionId: a.sessionId || activeStudentSession.id,
-          sessionName: a.sessionName || activeStudentSession.name,
-          studentId: a.studentId,
-          studentName: a.nama,
-          studentNis: String(a.nis || ''),
-          classId: a.classId || '',
-          className: a.className || '',
-          date: String(a.date),
-          timeIn: String(a.timeIn || ''),
-          status: a.status,
-          method: a.method || 'FACE_SCAN',
-          notes: a.notes || '',
-          photoFileId: a.photoFileId ? String(a.photoFileId) : '',
-          photoUrl: a.photoUrl ? String(a.photoUrl) : (a.photoFileId ? ('gas-photo://' + a.photoFileId) : ''),
-          createdAt: a.createdAt || '',
-          updatedAt: a.diubah_pada || '',
-          diubah_pada: a.diubah_pada || '',
-          updatedBy: a.updatedBy || ''
-        });
-      }
+      pushTodayStudentRec_(studentAttSessionRows[i], activeStudentSession.id, activeStudentSession.name);
     }
-    todayAttendance.sort(function (x, y) { return String(y.timeIn).localeCompare(String(x.timeIn)); });
   }
+  // Include sessionless student Izin/Sakit (and general StudentAttendance rows) for today
+  if (ss.getSheetByName('StudentAttendance')) {
+    var sessionlessStudentRows = readActiveRows_(ss, 'StudentAttendance');
+    for (var sl = 0; sl < sessionlessStudentRows.length; sl++) {
+      pushTodayStudentRec_(sessionlessStudentRows[sl], '', 'Tanpa Sesi');
+    }
+  }
+  todayAttendance.sort(function (x, y) { return String(y.timeIn).localeCompare(String(x.timeIn)); });
 
   var allPermits = readActiveRows_(ss, 'ToiletPermits');
   var activePermits = [];
@@ -2956,6 +2973,24 @@ function handleBatchStudentAttendance_(ss, scans, actor) {
   };
 }
 
+function ensureStandaloneAttendanceSheet_(ss, sheetName) {
+  var sheet = ss.getSheetByName(sheetName);
+  var headers = SHEET_SCHEMAS[sheetName] || [];
+  if (!sheet) {
+    sheet = ss.insertSheet(sheetName);
+    if (headers.length > 0) {
+      sheet.appendRow(headers);
+      sheet.getRange(1, 1, 1, headers.length).setFontWeight('bold');
+      applyTextFormatForNewSheet_(sheet, headers);
+    }
+  } else if (sheet.getLastRow() === 0 && headers.length > 0) {
+    sheet.appendRow(headers);
+    sheet.getRange(1, 1, 1, headers.length).setFontWeight('bold');
+    applyTextFormatForNewSheet_(sheet, headers);
+  }
+  return sheet;
+}
+
 function handleManualStudentAttendance_(ss, payload, actor) {
   var studentId = String(payload.studentId || '');
   var targetStatus = String(payload.status || 'Hadir');
@@ -2965,17 +3000,27 @@ function handleManualStudentAttendance_(ss, payload, actor) {
   var rawDate = String(payload.date || '').trim();
   var targetDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : parts.date;
   var isPermitStatus = (targetStatus === 'Izin' || targetStatus === 'Sakit');
+  var requestedRecordId = String(payload.recordId || '').trim();
 
-  var targetSession = resolveSessionForAttendance_(ss, 'student', payload.sessionId, parts.hhmm, true);
-  if (!targetSession && isPermitStatus) {
-    targetSession = {
-      id: 'DEFAULT_STUDENT_PERMIT',
-      name: 'Izin/Sakit Harian',
-      sheetName: 'StudentAttendance'
-    };
-  }
-  if (!targetSession) {
-    return { success: false, mutated: false, error: 'Belum ada sesi presensi siswa yang aktif diatur di menu Admin.' };
+  var targetSession = null;
+  var targetSheetName = 'StudentAttendance';
+  var attSheet = null;
+
+  if (isPermitStatus && !requestedRecordId) {
+    // Izin / Sakit siswa TIDAK terikat sesi dan tidak perlu memilih sesi
+    targetSheetName = 'StudentAttendance';
+    attSheet = ensureStandaloneAttendanceSheet_(ss, targetSheetName);
+  } else {
+    targetSession = resolveSessionForAttendance_(ss, 'student', payload.sessionId, parts.hhmm, true);
+    if (!targetSession && isPermitStatus) {
+      targetSheetName = 'StudentAttendance';
+      attSheet = ensureStandaloneAttendanceSheet_(ss, targetSheetName);
+    } else if (!targetSession) {
+      return { success: false, mutated: false, error: 'Belum ada sesi presensi siswa yang aktif diatur di menu Admin.' };
+    } else {
+      targetSheetName = targetSession.sheetName;
+      attSheet = ensureSessionSheet_(ss, targetSession);
+    }
   }
 
   var students = readActiveRows_(ss, 'Students');
@@ -2991,15 +3036,28 @@ function handleManualStudentAttendance_(ss, payload, actor) {
     if (String(classes[c].id) === String(student.classId)) { clsName = classes[c].name; break; }
   }
 
-  var attSheet = targetSession.sheetName === 'StudentAttendance'
-    ? (ss.getSheetByName('StudentAttendance') || ensureSessionSheet_(ss, targetSession))
-    : ensureSessionSheet_(ss, targetSession);
-  var existingRows = readActiveRows_(ss, targetSession.sheetName);
+  var existingRows = readActiveRows_(ss, targetSheetName);
   var existing = null;
   for (var a = 0; a < existingRows.length; a++) {
+    if (requestedRecordId && String(existingRows[a].id) === requestedRecordId) {
+      existing = existingRows[a];
+      break;
+    }
     if (String(existingRows[a].studentId) === studentId && String(existingRows[a].date) === targetDate) {
       existing = existingRows[a];
       break;
+    }
+  }
+  // If editing a recordId that lives in StudentAttendance while a session was passed
+  if (requestedRecordId && !existing && targetSheetName !== 'StudentAttendance' && ss.getSheetByName('StudentAttendance')) {
+    var fallbackPermitRows = readActiveRows_(ss, 'StudentAttendance');
+    for (var fp = 0; fp < fallbackPermitRows.length; fp++) {
+      if (String(fallbackPermitRows[fp].id) === requestedRecordId) {
+        existing = fallbackPermitRows[fp];
+        targetSheetName = 'StudentAttendance';
+        attSheet = ensureStandaloneAttendanceSheet_(ss, 'StudentAttendance');
+        break;
+      }
     }
   }
 
@@ -3026,8 +3084,9 @@ function handleManualStudentAttendance_(ss, payload, actor) {
   }
 
   if (existing) {
-    var upd = updateRowCellsById_(attSheet, targetSession.sheetName, existing.id, {
+    var upd = updateRowCellsById_(attSheet, targetSheetName, existing.id, {
       status: targetStatus,
+      date: targetDate,
       notes: notes || existing.notes || '',
       photoFileId: savedPhotoFileId,
       photoUrl: savedPhotoUrl,
@@ -3035,7 +3094,7 @@ function handleManualStudentAttendance_(ss, payload, actor) {
       updatedBy: actor
     }, payload.expectedUpdatedAt);
     if (!upd.success) return { success: false, mutated: false, conflict: upd.conflict, error: upd.error };
-    writeAuditLog_(ss, actor, 'UPDATE', targetSession.sheetName, existing.id, 'Koreksi status ' + student.name + ' (' + targetDate + ') -> ' + targetStatus + (savedPhotoFileId ? ' [Foto Drive]' : ''));
+    writeAuditLog_(ss, actor, 'UPDATE', targetSheetName, existing.id, 'Koreksi status ' + student.name + ' (' + targetDate + ') -> ' + targetStatus + (savedPhotoFileId ? ' [Foto Drive]' : ''));
     return {
       success: true,
       photoFileId: savedPhotoFileId,
@@ -3047,10 +3106,10 @@ function handleManualStudentAttendance_(ss, payload, actor) {
   }
 
   var newId = generateId_('satt');
-  appendObjectRow_(attSheet, targetSession.sheetName, {
+  appendObjectRow_(attSheet, targetSheetName, {
     id: newId,
-    sessionId: targetSession.id,
-    sessionName: isPermitStatus ? ('Izin/Sakit ' + targetDate) : targetSession.name,
+    sessionId: isPermitStatus ? '' : targetSession.id,
+    sessionName: isPermitStatus ? 'Tanpa Sesi' : targetSession.name,
     studentId: student.id,
     nis: String(student.nis || ''),
     nama: student.name,
@@ -3069,7 +3128,7 @@ function handleManualStudentAttendance_(ss, payload, actor) {
     updatedBy: actor
   });
 
-  writeAuditLog_(ss, actor, 'CREATE', targetSession.sheetName, newId, (isPermitStatus ? ('Pengajuan ' + targetStatus + ' ' + student.name + ' tanggal ' + targetDate) : ('Presensi manual ' + student.name + ' (' + targetSession.name + ': ' + targetStatus + ')')) + (savedPhotoFileId ? ' [Foto Drive]' : ''));
+  writeAuditLog_(ss, actor, 'CREATE', targetSheetName, newId, (isPermitStatus ? ('Pengajuan ' + targetStatus + ' ' + student.name + ' tanggal ' + targetDate + ' (Tanpa Sesi)') : ('Presensi manual ' + student.name + ' (' + targetSession.name + ': ' + targetStatus + ')')) + (savedPhotoFileId ? ' [Foto Drive]' : ''));
   return {
     success: true,
     photoFileId: savedPhotoFileId,
@@ -3087,25 +3146,6 @@ function handleTeacherAttendance_(ss, payload, actor) {
 
   var rawPermitDate = String(payload.date || '').trim();
   var targetDate = (isPermit && /^\d{4}-\d{2}-\d{2}$/.test(rawPermitDate)) ? rawPermitDate : parts.date;
-
-  var targetSession = resolveSessionForAttendance_(ss, 'teacher', payload.sessionId, parts.hhmm, isPermit);
-  if (!targetSession && isPermit) {
-    targetSession = {
-      id: 'DEFAULT_TEACHER_PERMIT',
-      name: 'Izin/Sakit Harian',
-      sheetName: 'TeacherAttendance'
-    };
-  }
-  if (!targetSession) {
-    return {
-      success: false,
-      mutated: false,
-      outsideSession: true,
-      error: 'Saat ini (' + parts.hhmm + ' WIB) di luar jam sesi presensi guru yang aktif. Silakan cek jadwal sesi guru di menu Admin.'
-    };
-  }
-
-  var cutoff = targetSession.lateCutoffTime || '07:15';
 
   // Resolve teacher record by teacherId, email, nip, or name
   var teachers = readActiveRows_(ss, 'Teachers');
@@ -3128,9 +3168,99 @@ function handleTeacherAttendance_(ss, payload, actor) {
   var teacherNip = teacher ? String(teacher.nip || '') : String(payload.teacherNip || '');
   var teacherSubject = teacher ? String(teacher.subject || '') : '';
 
-  var attSheet = targetSession.sheetName === 'TeacherAttendance'
-    ? (ss.getSheetByName('TeacherAttendance') || ensureSessionSheet_(ss, targetSession))
-    : ensureSessionSheet_(ss, targetSession);
+  // Pengajuan Izin / Sakit guru TIDAK terikat dengan sesi dan tidak perlu memilih sesi
+  if (isPermit) {
+    var permitSheetName = 'TeacherAttendance';
+    var permitSheet = ensureStandaloneAttendanceSheet_(ss, permitSheetName);
+    var permitRows = readActiveRows_(ss, permitSheetName);
+    var existingPermit = null;
+    for (var pr = 0; pr < permitRows.length; pr++) {
+      if (String(permitRows[pr].teacherId) === String(teacherId) && String(permitRows[pr].date) === targetDate) {
+        existingPermit = permitRows[pr];
+        break;
+      }
+    }
+    if (existingPermit) {
+      return {
+        success: false,
+        mutated: false,
+        error: 'Pengajuan/presensi tanggal ' + targetDate + ' sudah tercatat (' + existingPermit.status + '). Tidak dapat mengajukan izin ganda di tanggal yang sama.'
+      };
+    }
+
+    var permitType = payload.permitType === 'Sakit' ? 'Sakit' : 'Izin';
+    var permitPhotoData = String(payload.photoBase64 || payload.photoDataUrl || '').trim();
+    if (!permitPhotoData) {
+      return {
+        success: false,
+        mutated: false,
+        error: 'Pengajuan ' + permitType + ' guru wajib dilengkapi foto bukti/surat izin.'
+      };
+    }
+    var savedTeacherPhoto = savePermitPhotoToDrive_(permitPhotoData, 'Guru - ' + teacherName + ' - ' + permitType, targetDate);
+    if (!savedTeacherPhoto.ok) {
+      return {
+        success: false,
+        mutated: false,
+        error: savedTeacherPhoto.error || 'Gagal menyimpan foto pengajuan izin guru.'
+      };
+    }
+
+    var pId = generateId_('tatt');
+    appendObjectRow_(permitSheet, permitSheetName, {
+      id: pId,
+      sessionId: '',
+      sessionName: 'Tanpa Sesi',
+      teacherId: teacherId,
+      nama: teacherName,
+      nip: teacherNip,
+      subject: teacherSubject,
+      date: targetDate,
+      timeIn: parts.time,
+      timeOut: '',
+      status: permitType,
+      method: 'MANUAL',
+      latitude: '',
+      longitude: '',
+      distanceMeters: '',
+      accuracyMeters: '',
+      gpsStatus: '',
+      notes: String(payload.notes || ''),
+      photoFileId: savedTeacherPhoto.fileId,
+      photoUrl: savedTeacherPhoto.photoUrl,
+      createdAt: parts.iso,
+      diubah_pada: parts.iso,
+      updatedBy: actor
+    });
+
+    writeAuditLog_(
+      ss,
+      actor,
+      'TEACHER_PERMIT',
+      permitSheetName,
+      pId,
+      teacherName + ' mengajukan ' + permitType + ' tanggal ' + targetDate + ' (Tanpa Sesi) [Foto Drive: ' + savedTeacherPhoto.fileName + ']'
+    );
+    return {
+      success: true,
+      photoFileId: savedTeacherPhoto.fileId,
+      photoUrl: savedTeacherPhoto.photoUrl,
+      message: 'Pengajuan ' + permitType + ' tanggal ' + targetDate + ' dan foto bukti berhasil disimpan.'
+    };
+  }
+
+  var targetSession = resolveSessionForAttendance_(ss, 'teacher', payload.sessionId, parts.hhmm, false);
+  if (!targetSession) {
+    return {
+      success: false,
+      mutated: false,
+      outsideSession: true,
+      error: 'Saat ini (' + parts.hhmm + ' WIB) di luar jam sesi presensi guru yang aktif. Silakan cek jadwal sesi guru di menu Admin.'
+    };
+  }
+
+  var cutoff = targetSession.lateCutoffTime || '07:15';
+  var attSheet = ensureSessionSheet_(ss, targetSession);
   var existingRows = readActiveRows_(ss, targetSession.sheetName);
   var todayRow = null;
   for (var r = 0; r < existingRows.length; r++) {
@@ -3140,7 +3270,30 @@ function handleTeacherAttendance_(ss, payload, actor) {
     }
   }
 
+  // Also check if teacher has a sessionless Izin/Sakit recorded for today
+  var todayStandalonePermit = null;
+  if (ss.getSheetByName('TeacherAttendance')) {
+    var standaloneRows = readActiveRows_(ss, 'TeacherAttendance');
+    for (var sr = 0; sr < standaloneRows.length; sr++) {
+      if (
+        String(standaloneRows[sr].teacherId) === String(teacherId) &&
+        String(standaloneRows[sr].date) === targetDate &&
+        (standaloneRows[sr].status === 'Izin' || standaloneRows[sr].status === 'Sakit')
+      ) {
+        todayStandalonePermit = standaloneRows[sr];
+        break;
+      }
+    }
+  }
+
   if (actionType === 'checkIn') {
+    if (todayStandalonePermit) {
+      return {
+        success: false,
+        mutated: false,
+        error: 'Anda tercatat ' + todayStandalonePermit.status + ' pada tanggal ' + targetDate + ', tidak perlu presensi masuk.'
+      };
+    }
     if (todayRow) {
       return {
         success: false,
@@ -3225,6 +3378,13 @@ function handleTeacherAttendance_(ss, payload, actor) {
   }
 
   if (actionType === 'checkOut') {
+    if (todayStandalonePermit) {
+      return {
+        success: false,
+        mutated: false,
+        error: 'Anda tercatat ' + todayStandalonePermit.status + ' pada tanggal ' + targetDate + ', tidak perlu presensi pulang.'
+      };
+    }
     if (!todayRow) {
       return { success: false, mutated: false, error: 'Anda belum melakukan presensi masuk pada ' + targetSession.name + ' hari ini.' };
     }
@@ -3267,75 +3427,6 @@ function handleTeacherAttendance_(ss, payload, actor) {
     return {
       success: true,
       message: 'Presensi pulang ' + targetSession.name + ' berhasil dicatat pada ' + parts.time + ' WIB.'
-    };
-  }
-
-  if (actionType === 'permit') {
-    if (todayRow) {
-      return {
-        success: false,
-        mutated: false,
-        error: 'Presensi/izin tanggal ' + targetDate + ' sudah tercatat (' + todayRow.status + '). Tidak dapat mengajukan izin ganda di tanggal yang sama.'
-      };
-    }
-    var permitType = payload.permitType === 'Sakit' ? 'Sakit' : 'Izin';
-    var permitPhotoData = String(payload.photoBase64 || payload.photoDataUrl || '').trim();
-    if (!permitPhotoData) {
-      return {
-        success: false,
-        mutated: false,
-        error: 'Pengajuan ' + permitType + ' guru wajib dilengkapi foto bukti/surat izin.'
-      };
-    }
-    var savedTeacherPhoto = savePermitPhotoToDrive_(permitPhotoData, 'Guru - ' + teacherName + ' - ' + permitType, targetDate);
-    if (!savedTeacherPhoto.ok) {
-      return {
-        success: false,
-        mutated: false,
-        error: savedTeacherPhoto.error || 'Gagal menyimpan foto pengajuan izin guru.'
-      };
-    }
-
-    var pId = generateId_('tatt');
-    appendObjectRow_(attSheet, targetSession.sheetName, {
-      id: pId,
-      sessionId: targetSession.id,
-      sessionName: 'Izin/Sakit ' + targetDate,
-      teacherId: teacherId,
-      nama: teacherName,
-      nip: teacherNip,
-      subject: teacherSubject,
-      date: targetDate,
-      timeIn: parts.time,
-      timeOut: '',
-      status: permitType,
-      method: 'MANUAL',
-      latitude: '',
-      longitude: '',
-      distanceMeters: '',
-      accuracyMeters: '',
-      gpsStatus: '',
-      notes: String(payload.notes || ''),
-      photoFileId: savedTeacherPhoto.fileId,
-      photoUrl: savedTeacherPhoto.photoUrl,
-      createdAt: parts.iso,
-      diubah_pada: parts.iso,
-      updatedBy: actor
-    });
-
-    writeAuditLog_(
-      ss,
-      actor,
-      'TEACHER_PERMIT',
-      targetSession.sheetName,
-      pId,
-      teacherName + ' mengajukan ' + permitType + ' tanggal ' + targetDate + ' [Foto Drive: ' + savedTeacherPhoto.fileName + ']'
-    );
-    return {
-      success: true,
-      photoFileId: savedTeacherPhoto.fileId,
-      photoUrl: savedTeacherPhoto.photoUrl,
-      message: 'Pengajuan ' + permitType + ' tanggal ' + targetDate + ' dan foto bukti berhasil disimpan.'
     };
   }
 

@@ -615,13 +615,15 @@ export const HomeroomDashboard: React.FC = () => {
 
     try {
       const targetDate = (isPermitCorrection && correctionDate) ? correctionDate : correctionTarget.date;
+      const isEditingExistingRecord = Boolean(correctionTarget.id);
       const res = await postWithOfflineFallback('manualStudentAttendance', {
+        recordId: correctionTarget.id || undefined,
         studentId: correctionTarget.studentId,
         status: correctionStatus,
         notes: `Koreksi: ${correctionReason}`,
         date: targetDate,
         sessionId:
-          isPermitCorrection && !correctionTarget.id
+          isPermitCorrection && !isEditingExistingRecord
             ? undefined
             : correctionTarget.sessionId || (sessionFilter !== 'ALL' ? sessionFilter : activeStudentSession?.id) || undefined,
         expectedUpdatedAt: correctionTarget.diubah_pada || correctionTarget.updatedAt || undefined,
@@ -1435,8 +1437,8 @@ export const HomeroomDashboard: React.FC = () => {
                                   timeIn: '07:00:00',
                                   status: 'Izin',
                                   method: 'MANUAL',
-                                  sessionId: sessionFilter !== 'ALL' ? sessionFilter : activeStudentSession?.id,
-                                  sessionName: activeStudentSession?.name,
+                                  sessionId: '',
+                                  sessionName: 'Tanpa Sesi',
                                   createdAt: '',
                                   updatedAt: '',
                                   updatedBy: '',
@@ -1747,7 +1749,7 @@ export const HomeroomDashboard: React.FC = () => {
               {(correctionStatus === 'Izin' || correctionStatus === 'Sakit') && (
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Tanggal Izin / Sakit
+                    Tanggal Izin / Sakit <span className="font-normal text-slate-400">(tidak terikat sesi)</span>
                   </label>
                   <input
                     type="date"
