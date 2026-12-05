@@ -60,6 +60,7 @@ import {
   formatWibDateTime24,
   generateSessionSheetName,
   isCheckoutSession,
+  isCheckoutSessionName,
   sortSessions,
 } from '../../lib/sessions.ts';
 import {
@@ -1398,7 +1399,12 @@ const SessionManagementCard: React.FC<{
             />
 
             <TimeInput24h
-              label="Batas Tepat Waktu / Cutoff (24J WIB)"
+              label={
+                formState.sessionMode === 'checkOut' ||
+                (formState.sessionMode === 'auto' && isCheckoutSessionName(formState.name))
+                  ? 'Batas Mulai Teladan (24J WIB)'
+                  : 'Batas Tepat Waktu / Cutoff (24J WIB)'
+              }
               value={formState.lateCutoffTime}
               onChange={(val) => setFormState((prev) => ({ ...prev, lateCutoffTime: val }))}
             />
@@ -1415,7 +1421,17 @@ const SessionManagementCard: React.FC<{
               </label>
               <select
                 value={formState.sessionMode}
-                onChange={(e) => setFormState((prev) => ({ ...prev, sessionMode: e.target.value as SessionMode }))}
+                onChange={(e) => {
+                  const nextMode = e.target.value as SessionMode;
+                  setFormState((prev) => ({
+                    ...prev,
+                    sessionMode: nextMode,
+                    lateCutoffTime:
+                      !editingSession && nextMode === 'checkOut' && prev.lateCutoffTime === '07:15'
+                        ? '15:30'
+                        : prev.lateCutoffTime,
+                  }));
+                }}
                 className="w-full px-3.5 py-2.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl"
               >
                 <option value="auto">Otomatis (Sesuai Nama / Jam Pulang)</option>
@@ -5802,6 +5818,7 @@ const TeacherRecapSection: React.FC<{
     if (statusFilter === 'Tepat Waktu') return item.tepatWaktu > 0;
     if (statusFilter === 'Terlambat') return item.terlambat > 0;
     if (statusFilter === 'Pulang') return (item.pulang || 0) > 0;
+    if (statusFilter === 'Teladan') return (item.teladan || 0) > 0;
     if (statusFilter === 'Izin') return item.izin > 0;
     if (statusFilter === 'Sakit') return item.sakit > 0;
     if (statusFilter === 'Belum Presensi') return item.totalRecorded === 0;
@@ -5843,6 +5860,8 @@ const TeacherRecapSection: React.FC<{
         : {
             Tepat_Waktu: s.tepatWaktu,
             Terlambat: s.terlambat,
+            Pulang: s.pulang || 0,
+            Teladan: s.teladan || 0,
             Izin: s.izin,
             Sakit: s.sakit,
             Total_Hadir: s.totalHadir,
@@ -5958,6 +5977,9 @@ const TeacherRecapSection: React.FC<{
   const statusBadge = (status: string) => {
     if (status === 'Tepat Waktu') {
       return 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300';
+    }
+    if (status === 'Teladan') {
+      return 'bg-teal-100 text-teal-800 dark:bg-teal-950/70 dark:text-teal-300';
     }
     if (status === 'Pulang') {
       return 'bg-sky-100 text-sky-700 dark:bg-sky-950/70 dark:text-sky-300';
@@ -6136,6 +6158,7 @@ const TeacherRecapSection: React.FC<{
               <option value="Tepat Waktu">Tepat Waktu</option>
               <option value="Terlambat">Terlambat</option>
               <option value="Pulang">Pulang</option>
+              <option value="Teladan">Teladan</option>
               <option value="Izin">Izin</option>
               <option value="Sakit">Sakit</option>
               <option value="Belum Presensi">Belum Presensi</option>
@@ -6146,7 +6169,7 @@ const TeacherRecapSection: React.FC<{
 
       {/* KPI Cards */}
       {recap && (
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4">
           <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs">
             <div className="text-[11px] font-semibold text-slate-400">Total Guru Aktif</div>
             <div className="text-2xl font-black text-slate-900 dark:text-white mt-1">{recap.totals.totalTeachers}</div>
@@ -6157,6 +6180,14 @@ const TeacherRecapSection: React.FC<{
             <div className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">Tepat Waktu</div>
             <div className="text-2xl font-black text-emerald-700 dark:text-emerald-300 mt-1">{recap.totals.tepatWaktu}</div>
             <div className="text-[11px] text-emerald-600/80 dark:text-emerald-400/80 mt-0.5">Kehadiran penuh</div>
+          </div>
+
+          <div className="p-4 rounded-2xl bg-teal-50/70 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-900">
+            <div className="text-[11px] font-semibold text-teal-700 dark:text-teal-300">Guru Teladan</div>
+            <div className="text-2xl font-black text-teal-700 dark:text-teal-300 mt-1">{recap.totals.teladan || 0}</div>
+            <div className="text-[11px] text-teal-600/80 dark:text-teal-400/80 mt-0.5">
+              {recap.totals.pulang || 0} Pulang standar
+            </div>
           </div>
 
           <div className="p-4 rounded-2xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900">
@@ -6175,7 +6206,7 @@ const TeacherRecapSection: React.FC<{
             </div>
           </div>
 
-          <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs col-span-2 sm:col-span-1">
+          <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs">
             <div className="text-[11px] font-semibold text-slate-400">
               {period === 'daily' ? 'Belum Presensi' : 'Tingkat Hadir'}
             </div>
@@ -6226,6 +6257,11 @@ const TeacherRecapSection: React.FC<{
                       P:{day.pulang}
                     </span>
                   )}
+                  {(day.teladan || 0) > 0 && (
+                    <span className="px-1.5 py-0.5 rounded bg-teal-100 text-teal-800 dark:bg-teal-950 dark:text-teal-300">
+                      Tld:{day.teladan}
+                    </span>
+                  )}
                   {day.izin + day.sakit > 0 && (
                     <span className="px-1.5 py-0.5 rounded bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-300">
                       I/S:{day.izin + day.sakit}
@@ -6271,6 +6307,8 @@ const TeacherRecapSection: React.FC<{
                     <>
                       <th className="py-3 px-3 text-center">Tepat Waktu</th>
                       <th className="py-3 px-3 text-center">Terlambat</th>
+                      <th className="py-3 px-3 text-center">Pulang</th>
+                      <th className="py-3 px-3 text-center">Teladan</th>
                       <th className="py-3 px-3 text-center">Izin</th>
                       <th className="py-3 px-3 text-center">Sakit</th>
                       <th className="py-3 px-3 text-center">Total Hadir</th>
@@ -6282,7 +6320,7 @@ const TeacherRecapSection: React.FC<{
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {filteredSummaries.length === 0 ? (
                   <tr>
-                    <td colSpan={8} className="py-8 text-center text-slate-400">
+                    <td colSpan={10} className="py-8 text-center text-slate-400">
                       Tidak ada data guru yang sesuai filter.
                     </td>
                   </tr>
@@ -6349,6 +6387,12 @@ const TeacherRecapSection: React.FC<{
                           </td>
                           <td className="py-3 px-3 text-center font-bold text-amber-600 dark:text-amber-400">
                             {row.terlambat}
+                          </td>
+                          <td className="py-3 px-3 text-center font-bold text-sky-600 dark:text-sky-400">
+                            {row.pulang || 0}
+                          </td>
+                          <td className="py-3 px-3 text-center font-bold text-teal-600 dark:text-teal-400">
+                            {row.teladan || 0}
                           </td>
                           <td className="py-3 px-3 text-center font-bold text-blue-600 dark:text-blue-400">
                             {row.izin}

@@ -125,6 +125,7 @@ export interface StudentAttendance {
   classId?: string;
   date: string;
   timeIn: string;
+  timeOut?: string;
   status: StudentAttendanceStatus;
   method: AttendanceMethod;
   notes?: string;
@@ -136,7 +137,7 @@ export interface StudentAttendance {
   updatedBy: string;
 }
 
-export type TeacherAttendanceStatus = 'Tepat Waktu' | 'Terlambat' | 'Pulang' | 'Izin' | 'Sakit' | 'Alpa';
+export type TeacherAttendanceStatus = 'Tepat Waktu' | 'Terlambat' | 'Pulang' | 'Teladan' | 'Izin' | 'Sakit' | 'Alpa';
 
 export interface TeacherAttendance {
   id: string;

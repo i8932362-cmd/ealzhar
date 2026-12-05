@@ -28,11 +28,13 @@ import { gasGet, gasPost, getWibTodayStr } from '../../lib/api.ts';
 import {
   formatWibTime24,
   getNextUpcomingSessionForType,
+  getTeacherTeladanCutoff,
   isCheckoutSession,
   isHhMmInSessionWindow,
   isOvertimeCheckoutSession,
   isSessionInCheckoutMode,
   normalizeHhMm24,
+  resolveTeacherCheckoutStatus,
   sortSessions,
 } from '../../lib/sessions.ts';
 import { CameraPreviewStage } from '../common/CameraPreviewStage.tsx';
@@ -416,6 +418,22 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
     return isSessionInCheckoutMode(effectiveTeacherSession, settings?.checkOutTime, wibNowHhMm);
   }, [effectiveTeacherSession, isOvertimeTeacherCheckout, settings?.checkOutTime, wibNowHhMm]);
 
+  const teladanCutoffLabel = useMemo(
+    () => getTeacherTeladanCutoff(effectiveTeacherSession, settings?.checkOutTime),
+    [effectiveTeacherSession, settings?.checkOutTime]
+  );
+
+  const predictedCheckoutStatus = useMemo(
+    () =>
+      resolveTeacherCheckoutStatus(
+        effectiveTeacherSession,
+        settings?.checkOutTime,
+        wibNowHhMm,
+        isOvertimeTeacherCheckout
+      ),
+    [effectiveTeacherSession, settings?.checkOutTime, wibNowHhMm, isOvertimeTeacherCheckout]
+  );
+
   const activeAutoSession: 'outsideSession' | 'checkIn' | 'checkOut' | 'waitingCheckOut' | 'completed' =
     useMemo(() => {
       if (todayPermitRecord) return 'completed';
@@ -645,7 +663,11 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
         const resolvedTeacher = options?.matchedTeacher || myTeacher;
 
         // 3. Submit attendance (nama & nip only, ZERO photoBase64, strict per-session isolation)
-        const res = await gasPost<{ attendance: TeacherAttendance; isCheckout?: boolean }>('teacherAttendance', {
+        const res = await gasPost<{
+          attendance: TeacherAttendance;
+          isCheckout?: boolean;
+          isTeladan?: boolean;
+        }>('teacherAttendance', {
           actionType: effectiveAction,
           sessionId: effectiveTeacherSession.id,
           teacherId: resolvedTeacher?.id || user?.id,
@@ -663,27 +685,34 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
         });
 
         if (res.success) {
+          const confirmedTeladan =
+            res.attendance?.status === 'Teladan' || Boolean((res as any).isTeladan);
           const confirmedCheckout =
             effectiveAction === 'checkOut' ||
             Boolean((res as any).isCheckout) ||
-            res.attendance?.status === 'Pulang';
+            res.attendance?.status === 'Pulang' ||
+            confirmedTeladan;
           const resolvedName = resolvedTeacher?.name || user?.name || 'guru';
           playSuccessChime();
           speakIndonesian(
-            confirmedCheckout
-              ? `Presensi pulang ${effectiveTeacherSession.name} berhasil untuk ${resolvedName}`
-              : `Presensi masuk ${effectiveTeacherSession.name} berhasil untuk ${resolvedName}, ${
-                  res.attendance?.status === 'Terlambat' ? 'terlambat' : 'tepat waktu'
-                }`
+            confirmedTeladan
+              ? `Presensi pulang ${effectiveTeacherSession.name} berhasil untuk ${resolvedName}, status guru teladan`
+              : confirmedCheckout
+                ? `Presensi pulang ${effectiveTeacherSession.name} berhasil untuk ${resolvedName}`
+                : `Presensi masuk ${effectiveTeacherSession.name} berhasil untuk ${resolvedName}, ${
+                    res.attendance?.status === 'Terlambat' ? 'terlambat' : 'tepat waktu'
+                  }`
           );
           confetti({ particleCount: 70, spread: 60 });
           setFeedback({
             type: 'success',
             message:
               res.message ||
-              (confirmedCheckout
-                ? `Presensi pulang ${effectiveTeacherSession.name} berhasil dicatat.`
-                : `Presensi masuk ${effectiveTeacherSession.name} berhasil dicatat.`),
+              (confirmedTeladan
+                ? `Presensi pulang ${effectiveTeacherSession.name} dicatat sebagai Guru Teladan.`
+                : confirmedCheckout
+                  ? `Presensi pulang ${effectiveTeacherSession.name} berhasil dicatat.`
+                  : `Presensi masuk ${effectiveTeacherSession.name} berhasil dicatat.`),
           });
           stopCamera();
           await notifyFaceDatabaseChanged();
@@ -1074,10 +1103,11 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
 
   const recapStats = useMemo(() => {
     const tepatWaktu = recapRecords.filter((r) => r.status === 'Tepat Waktu' || r.status === 'Pulang').length;
+    const teladan = recapRecords.filter((r) => r.status === 'Teladan').length;
     const terlambat = recapRecords.filter((r) => r.status === 'Terlambat').length;
     const izin = recapRecords.filter((r) => r.status === 'Izin').length;
     const sakit = recapRecords.filter((r) => r.status === 'Sakit').length;
-    return { tepatWaktu, terlambat, izin, sakit, total: recapRecords.length };
+    return { tepatWaktu, teladan, terlambat, izin, sakit, total: recapRecords.length };
   }, [recapRecords]);
 
   const handleStepRecap = (direction: -1 | 1) => {
@@ -1346,12 +1376,22 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
             <div className="w-full flex flex-wrap items-center justify-between gap-2 text-xs">
               <div
                 className={`inline-flex flex-wrap items-center gap-1.5 px-3 py-1.5 rounded-xl font-bold border text-left ${
-                  isCheckoutMode
-                    ? 'bg-sky-950/90 text-sky-100 border-sky-700'
-                    : 'bg-slate-800 text-slate-100 border-slate-700'
+                  isCheckoutMode && predictedCheckoutStatus === 'Teladan'
+                    ? 'bg-teal-950/90 text-teal-100 border-teal-600'
+                    : isCheckoutMode
+                      ? 'bg-sky-950/90 text-sky-100 border-sky-700'
+                      : 'bg-slate-800 text-slate-100 border-slate-700'
                 }`}
               >
-                <Clock className={`w-3.5 h-3.5 flex-shrink-0 ${isCheckoutMode ? 'text-sky-400' : 'text-indigo-400'}`} />
+                <Clock
+                  className={`w-3.5 h-3.5 flex-shrink-0 ${
+                    isCheckoutMode && predictedCheckoutStatus === 'Teladan'
+                      ? 'text-teal-400'
+                      : isCheckoutMode
+                        ? 'text-sky-400'
+                        : 'text-indigo-400'
+                  }`}
+                />
                 <span>
                   {todayPermitRecord
                     ? `Tercatat ${todayPermitRecord.status} Hari Ini (${todayStr}) • Tanpa Sesi`
@@ -1360,9 +1400,11 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
                         ? `Di Luar Jam Sesi • Berikutnya: ${nextTeacherSession.name} (${nextTeacherSession.startTime}–${nextTeacherSession.endTime} WIB)`
                         : `Di Luar Jadwal Sesi Guru (${wibNowHhMm} WIB)`
                       : activeAutoSession === 'checkOut'
-                        ? isOvertimeTeacherCheckout
-                          ? `Mode Pulang Perpanjangan (${effectiveTeacherSession.name}) • Masih di Sekolah (Tidak Dihitung Terlambat)`
-                          : `Sesi Pulang ${effectiveTeacherSession.name} (${effectiveTeacherSession.startTime}–${effectiveTeacherSession.endTime} WIB) • Auto Pulang Aktif`
+                        ? predictedCheckoutStatus === 'Teladan'
+                          ? `Sesi Pulang ${effectiveTeacherSession.name} • Status Otomatis: Teladan (Melebihi ${teladanCutoffLabel || effectiveTeacherSession.endTime} WIB)`
+                          : isOvertimeTeacherCheckout
+                            ? `Mode Pulang Perpanjangan (${effectiveTeacherSession.name}) • Masih di Sekolah (Tidak Dihitung Terlambat)`
+                            : `Sesi Pulang ${effectiveTeacherSession.name} (${effectiveTeacherSession.startTime}–${effectiveTeacherSession.endTime} WIB) • Auto Pulang Aktif`
                         : activeAutoSession === 'checkIn'
                           ? `Sesi ${effectiveTeacherSession.name} (${effectiveTeacherSession.startTime}–${effectiveTeacherSession.endTime} WIB • Batas ${effectiveTeacherSession.lateCutoffTime} WIB) • Auto Masuk`
                           : activeAutoSession === 'waitingCheckOut'
@@ -1643,20 +1685,30 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
                 todayRecord?.status === 'Sakit' ||
                 Boolean(todayRecord?.timeOut)
               }
-              className="py-4 px-6 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm shadow-lg shadow-blue-600/20 disabled:opacity-50 transition text-center"
+              className={`py-4 px-6 rounded-2xl text-white font-bold text-sm shadow-lg disabled:opacity-50 transition text-center ${
+                isCheckoutMode && predictedCheckoutStatus === 'Teladan'
+                  ? 'bg-teal-600 hover:bg-teal-700 shadow-teal-600/20'
+                  : 'bg-blue-600 hover:bg-blue-700 shadow-blue-600/20'
+              }`}
             >
-              <div className="text-base">Presensi Pulang</div>
+              <div className="text-base">
+                {isCheckoutMode && predictedCheckoutStatus === 'Teladan'
+                  ? 'Presensi Pulang (Teladan)'
+                  : 'Presensi Pulang'}
+              </div>
               <div className="text-[11px] font-normal opacity-80 mt-0.5">
                 {todayPermitRecord
                   ? `Tercatat ${todayPermitRecord.status} Hari Ini`
                   : !effectiveTeacherSession
                     ? 'Di luar jam sesi guru'
                     : todayRecord?.timeOut
-                      ? `Sudah Pulang (${todayRecord.timeOut} WIB)`
+                      ? `Sudah Pulang (${todayRecord.timeOut} WIB • ${todayRecord.status})`
                       : isCheckoutMode
-                        ? isOvertimeTeacherCheckout
-                          ? `Pulang Sekarang (${effectiveTeacherSession.name})`
-                          : `Sesi Pulang (${effectiveTeacherSession.name})`
+                        ? predictedCheckoutStatus === 'Teladan'
+                          ? `Status Teladan (${effectiveTeacherSession.name})`
+                          : isOvertimeTeacherCheckout
+                            ? `Pulang Sekarang (${effectiveTeacherSession.name})`
+                            : `Sesi Pulang (${effectiveTeacherSession.name})`
                         : todayRecord?.timeIn
                           ? 'Klik saat jam pulang'
                           : 'Presensi masuk terlebih dahulu'}
@@ -1769,6 +1821,8 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
                             ? 'bg-white/20 text-white'
                             : slot.record.status === 'Tepat Waktu'
                             ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300'
+                            : slot.record.status === 'Teladan'
+                            ? 'bg-teal-100 text-teal-800 dark:bg-teal-950 dark:text-teal-300'
                             : slot.record.status === 'Pulang'
                             ? 'bg-sky-100 text-sky-700 dark:bg-sky-950 dark:text-sky-300'
                             : slot.record.status === 'Terlambat'
@@ -1812,11 +1866,13 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
                             className={`px-2 py-0.5 rounded-md font-bold text-[10px] ${
                               rec.status === 'Tepat Waktu'
                                 ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300'
-                                : rec.status === 'Pulang'
-                                  ? 'bg-sky-100 text-sky-700 dark:bg-sky-950 dark:text-sky-300'
-                                  : rec.status === 'Terlambat'
-                                    ? 'bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300'
-                                    : 'bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-300'
+                                : rec.status === 'Teladan'
+                                  ? 'bg-teal-100 text-teal-800 dark:bg-teal-950 dark:text-teal-300'
+                                  : rec.status === 'Pulang'
+                                    ? 'bg-sky-100 text-sky-700 dark:bg-sky-950 dark:text-sky-300'
+                                    : rec.status === 'Terlambat'
+                                      ? 'bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300'
+                                      : 'bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-300'
                             }`}
                           >
                             {rec.status}
@@ -1927,10 +1983,14 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
               <span className="font-semibold text-slate-400">{recapStats.total} Catatan</span>
             </div>
 
-            <div className="grid grid-cols-4 gap-2 text-center">
+            <div className="grid grid-cols-3 sm:grid-cols-5 gap-2 text-center">
               <div className="p-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200/70 dark:border-emerald-900">
                 <div className="text-sm font-black text-emerald-700 dark:text-emerald-300">{recapStats.tepatWaktu}</div>
                 <div className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">Tepat</div>
+              </div>
+              <div className="p-2 rounded-xl bg-teal-50 dark:bg-teal-950/40 border border-teal-200/70 dark:border-teal-900">
+                <div className="text-sm font-black text-teal-700 dark:text-teal-300">{recapStats.teladan}</div>
+                <div className="text-[10px] font-semibold text-teal-600 dark:text-teal-400">Teladan</div>
               </div>
               <div className="p-2 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200/70 dark:border-amber-900">
                 <div className="text-sm font-black text-amber-700 dark:text-amber-300">{recapStats.terlambat}</div>
@@ -1940,7 +2000,7 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
                 <div className="text-sm font-black text-blue-700 dark:text-blue-300">{recapStats.izin}</div>
                 <div className="text-[10px] font-semibold text-blue-600 dark:text-blue-400">Izin</div>
               </div>
-              <div className="p-2 rounded-xl bg-purple-50 dark:bg-purple-950/40 border border-purple-200/70 dark:border-purple-900">
+              <div className="p-2 rounded-xl bg-purple-50 dark:bg-purple-950/40 border border-purple-200/70 dark:border-purple-900 col-span-2 sm:col-span-1">
                 <div className="text-sm font-black text-purple-700 dark:text-purple-300">{recapStats.sakit}</div>
                 <div className="text-[10px] font-semibold text-purple-600 dark:text-purple-400">Sakit</div>
               </div>
@@ -1977,6 +2037,8 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
                       className={`px-2 py-0.5 rounded-md font-bold text-[10px] ${
                         item.status === 'Tepat Waktu'
                           ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300'
+                          : item.status === 'Teladan'
+                          ? 'bg-teal-100 text-teal-800 dark:bg-teal-950 dark:text-teal-300'
                           : item.status === 'Pulang'
                           ? 'bg-sky-100 text-sky-700 dark:bg-sky-950 dark:text-sky-300'
                           : item.status === 'Terlambat'

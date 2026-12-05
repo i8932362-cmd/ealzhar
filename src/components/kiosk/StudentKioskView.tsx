@@ -252,7 +252,9 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
   const faceStableFramesRef = useRef<Map<string, number>>(new Map());
   const autoFaceAttemptRef = useRef<Map<string, number>>(new Map());
   const inFlightStudentKeysRef = useRef<Set<string>>(new Set());
-  const optimisticAttendedRef = useRef<Map<string, { timeIn: string; status: string; recordedAt: number }>>(new Map());
+  const optimisticAttendedRef = useRef<
+    Map<string, { timeIn: string; timeOut?: string; status: string; recordedAt: number }>
+  >(new Map());
   const handleScanCardRef = useRef<(code: string, fromCamera?: boolean) => Promise<void>>(async () => {});
 
   const studentFaceTemplates = useMemo(() => {
@@ -727,6 +729,7 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
 
       if (alreadyRecorded) {
         const dupCheckout = alreadyRecorded.status === 'Pulang' || isCheckoutMode;
+        const recordedTimeStr = alreadyRecorded.timeOut || alreadyRecorded.timeIn || '-';
         if (soundEnabled) {
           playErrorBeep();
           speakIndonesian(
@@ -739,8 +742,8 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
           type: 'error',
           title: dupCheckout ? 'Presensi Pulang Ganda Ditolak' : 'Presensi Ganda Ditolak',
           message: dupCheckout
-            ? `${matchedStudent.name} sudah presensi pulang di sesi ${activeStudentSession.name} (${alreadyRecorded.timeIn} WIB - ${alreadyRecorded.status}).`
-            : `${matchedStudent.name} sudah presensi di sesi ${activeStudentSession.name} (${alreadyRecorded.timeIn} WIB - ${alreadyRecorded.status}).`,
+            ? `${matchedStudent.name} sudah presensi pulang di sesi ${activeStudentSession.name} (${recordedTimeStr} WIB - ${alreadyRecorded.status}).`
+            : `${matchedStudent.name} sudah presensi di sesi ${activeStudentSession.name} (${recordedTimeStr} WIB - ${alreadyRecorded.status}).`,
         });
         return;
       }
@@ -757,12 +760,15 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
         : predictedIsLate
           ? 'Terlambat'
           : 'Hadir';
+      const optTimeIn = checkoutNow ? '' : instantTime;
+      const optTimeOut = checkoutNow ? instantTime : '';
       const studentClassName =
         classesRef.current.find((c) => c.id === matchedStudent.classId)?.name || '';
       const tempId = `opt-${Date.now()}-${matchedStudent.id}`;
 
       optimisticAttendedRef.current.set(attendanceKey, {
-        timeIn: instantTime,
+        timeIn: optTimeIn,
+        timeOut: optTimeOut,
         status: predictedStatus,
         recordedAt: Date.now(),
       });
@@ -777,7 +783,8 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
           classId: matchedStudent.classId,
           className: studentClassName,
           date: getWibTodayStr(),
-          timeIn: instantTime,
+          timeIn: optTimeIn,
+          timeOut: optTimeOut,
           status: predictedStatus,
           method,
           createdAt: new Date().toISOString(),
@@ -809,7 +816,9 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
           : predictedIsLate
             ? `Presensi Terlambat (${activeStudentSession.name})`
             : `Presensi Berhasil (${activeStudentSession.name})`,
-        message: `${matchedStudent.name} (${instantTime} WIB) - Status: ${predictedStatus}`,
+        message: checkoutNow
+          ? `${matchedStudent.name} (Jam Pulang ${instantTime} WIB) - Status: ${predictedStatus}`
+          : `${matchedStudent.name} (${instantTime} WIB) - Status: ${predictedStatus}`,
       });
 
       try {
@@ -822,7 +831,8 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
 
         if (res.offline) {
           optimisticAttendedRef.current.set(attendanceKey, {
-            timeIn: instantTime,
+            timeIn: optTimeIn,
+            timeOut: optTimeOut,
             status: 'Offline',
             recordedAt: Date.now(),
           });
@@ -836,10 +846,18 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
 
         if (res.success && (res.attendance || res.deduped)) {
           const finalStatus = res.attendance?.status || predictedStatus;
-          const finalTimeIn = res.attendance?.timeIn || instantTime;
           const finalIsCheckout = finalStatus === 'Pulang' || Boolean((res as any).isCheckout) || checkoutNow;
+          const finalTimeIn =
+            res.attendance?.timeIn !== undefined ? res.attendance.timeIn : optTimeIn;
+          const finalTimeOut =
+            res.attendance?.timeOut !== undefined
+              ? res.attendance.timeOut
+              : finalIsCheckout
+                ? instantTime
+                : '';
           optimisticAttendedRef.current.set(attendanceKey, {
             timeIn: finalTimeIn,
+            timeOut: finalTimeOut,
             status: finalStatus,
             recordedAt: Date.now(),
           });
@@ -850,12 +868,14 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
                     ...item,
                     id: res.attendance?.id || item.id,
                     timeIn: finalTimeIn,
+                    timeOut: finalTimeOut,
                     status: finalStatus,
                   }
                 : item
             )
           );
           const serverLate = !finalIsCheckout && finalStatus === 'Terlambat';
+          const shownTime = finalIsCheckout ? (finalTimeOut || finalTimeIn || instantTime) : (finalTimeIn || instantTime);
           setStatusFeedback({
             type: 'success',
             title: finalIsCheckout
@@ -863,7 +883,9 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
               : serverLate
                 ? `Presensi Terlambat (${activeStudentSession.name})`
                 : `Presensi Berhasil (${activeStudentSession.name})`,
-            message: `${matchedStudent.name} (${finalTimeIn} WIB) - Status: ${finalStatus}`,
+            message: finalIsCheckout
+              ? `${matchedStudent.name} (Jam Pulang ${shownTime} WIB) - Status: ${finalStatus}`
+              : `${matchedStudent.name} (${shownTime} WIB) - Status: ${finalStatus}`,
           });
           void notifyFaceDatabaseChanged();
         } else {
@@ -871,7 +893,8 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
           const errIsCheckout = Boolean((res as any).isCheckout) || checkoutNow;
           if (res.duplicate) {
             optimisticAttendedRef.current.set(attendanceKey, {
-              timeIn: instantTime,
+              timeIn: errIsCheckout ? '' : instantTime,
+              timeOut: errIsCheckout ? instantTime : '',
               status: errIsCheckout ? 'Pulang' : 'Hadir',
               recordedAt: Date.now(),
             });
@@ -1801,7 +1824,9 @@ export const StudentKioskView: React.FC<StudentKioskViewProps> = ({ onReturnToPo
                       >
                         {item.status}
                       </span>
-                      <div className="text-[11px] font-mono text-slate-400 mt-0.5">{item.timeIn}</div>
+                      <div className="text-[11px] font-mono text-slate-400 mt-0.5">
+                        {item.timeOut ? `Pulang: ${item.timeOut}` : item.timeIn || '-'}
+                      </div>
                     </div>
                   </div>
                 ))

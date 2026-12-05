@@ -62,7 +62,7 @@ var SHEET_SCHEMAS = {
     'sheetName', 'sortOrder', 'isActive', 'status', 'createdAt', 'diubah_pada', 'updatedBy'
   ],
   StudentAttendance: [
-    'id', 'studentId', 'nis', 'nama', 'classId', 'className', 'date', 'timeIn',
+    'id', 'studentId', 'nis', 'nama', 'classId', 'className', 'date', 'timeIn', 'timeOut',
     'status', 'method', 'notes', 'photoFileId', 'photoUrl', 'clientScanId', 'createdAt', 'diubah_pada', 'updatedBy'
   ],
   TeacherAttendance: [
@@ -94,7 +94,7 @@ var SHEET_SCHEMAS = {
 };
 
 var STUDENT_SESSION_ATT_HEADERS = [
-  'id', 'sessionId', 'sessionName', 'studentId', 'nis', 'nama', 'classId', 'className', 'date', 'timeIn',
+  'id', 'sessionId', 'sessionName', 'studentId', 'nis', 'nama', 'classId', 'className', 'date', 'timeIn', 'timeOut',
   'status', 'method', 'notes', 'photoFileId', 'photoUrl', 'clientScanId', 'createdAt', 'diubah_pada', 'updatedBy'
 ];
 
@@ -1687,6 +1687,62 @@ function canUseOvertimeCheckoutSession_(sessions, coSes, hhmm) {
   return true;
 }
 
+function addMinutesToHhMm_(hhmm, deltaMinutes) {
+  var baseMin = parseHhMmMinutes_(hhmm);
+  if (baseMin === null) return hhmm;
+  var total = ((baseMin + deltaMinutes) % 1440 + 1440) % 1440;
+  var hh = Math.floor(total / 60);
+  var mm = total % 60;
+  return (hh < 10 ? '0' + hh : String(hh)) + ':' + (mm < 10 ? '0' + mm : String(mm));
+}
+
+function getTeacherTeladanCutoff_(ses, defaultCheckOutTime) {
+  if (!ses) {
+    var coBase = padHhMm_(defaultCheckOutTime, '15:00');
+    return addMinutesToHhMm_(coBase, 30);
+  }
+  if (isCheckoutSession_(ses)) {
+    var cutStr = padHhMm_(ses.lateCutoffTime, '');
+    if (cutStr && isTimeInSession_(cutStr, ses.startTime, ses.endTime)) {
+      return cutStr;
+    }
+    var adminCo = padHhMm_(defaultCheckOutTime, '');
+    if (adminCo && isTimeInSession_(adminCo, ses.startTime, ses.endTime)) {
+      return addMinutesToHhMm_(adminCo, 30);
+    }
+    return addMinutesToHhMm_(padHhMm_(ses.startTime, '15:00'), 30);
+  }
+  var adminCo2 = padHhMm_(defaultCheckOutTime, '');
+  if (adminCo2 && ses.sessionMode !== 'checkIn' && isTimeInSession_(adminCo2, ses.startTime, ses.endTime)) {
+    return addMinutesToHhMm_(adminCo2, 30);
+  }
+  return padHhMm_(ses.endTime, '16:00');
+}
+
+function resolveTeacherCheckoutStatus_(ses, defaultCheckOutTime, hhmm, isOvertime) {
+  if (isOvertime) return 'Teladan';
+  if (!ses) return 'Pulang';
+  if (!isTimeInSession_(hhmm, ses.startTime, ses.endTime)) {
+    return 'Teladan';
+  }
+  var cutoffHhMm = getTeacherTeladanCutoff_(ses, defaultCheckOutTime);
+  if (!cutoffHhMm) return 'Pulang';
+
+  var startMin = parseHhMmMinutes_(ses.startTime);
+  var endMin = parseHhMmMinutes_(ses.endTime);
+  var nowMin = parseHhMmMinutes_(hhmm);
+  var cutMin = parseHhMmMinutes_(cutoffHhMm);
+  if (startMin === null || endMin === null || nowMin === null || cutMin === null) {
+    return 'Pulang';
+  }
+  if (startMin <= endMin) {
+    return nowMin > cutMin ? 'Teladan' : 'Pulang';
+  }
+  var relCut = (cutMin - startMin + 1440) % 1440;
+  var relNow = (nowMin - startMin + 1440) % 1440;
+  return relNow > relCut ? 'Teladan' : 'Pulang';
+}
+
 function formatSessionRow_(row) {
   var tType = String(row.targetType || '').toLowerCase() === 'teacher' ? 'teacher' : 'student';
   var name = String(row.name || 'Sesi Utama').trim();
@@ -2401,6 +2457,7 @@ function handleSync_(ss, params) {
       className: a.className || '',
       date: String(a.date),
       timeIn: String(a.timeIn || ''),
+      timeOut: a.timeOut ? String(a.timeOut) : '',
       status: a.status,
       method: a.method || 'FACE_SCAN',
       notes: a.notes || '',
@@ -2437,7 +2494,9 @@ function handleSync_(ss, params) {
       );
     }
   }
-  todayAttendance.sort(function (x, y) { return String(y.timeIn).localeCompare(String(x.timeIn)); });
+  todayAttendance.sort(function (x, y) {
+    return String(y.timeOut || y.timeIn || '').localeCompare(String(x.timeOut || x.timeIn || ''));
+  });
 
   var allPermits = readActiveRows_(ss, 'ToiletPermits');
   var activePermits = [];
@@ -2956,6 +3015,7 @@ function handleBatchStudentAttendance_(ss, scans, actor) {
           className: prevRec.className || '',
           date: String(prevRec.date || ''),
           timeIn: String(prevRec.timeIn || ''),
+          timeOut: String(prevRec.timeOut || ''),
           status: prevRec.status || (inCheckoutMode ? 'Pulang' : 'Hadir'),
           method: prevRec.method || 'FACE_SCAN'
         },
@@ -3003,6 +3063,7 @@ function handleBatchStudentAttendance_(ss, scans, actor) {
     if (sesCtx.alreadyToday[String(student.id)]) {
       var prevTodayStd = sesCtx.alreadyToday[String(student.id)];
       var dupIsCheckout = prevTodayStd.status === 'Pulang' || inCheckoutMode;
+      var prevRecordedTime = prevTodayStd.timeOut || prevTodayStd.timeIn || parts.time;
       results.push({
         clientScanId: cScanId,
         success: false,
@@ -3010,13 +3071,13 @@ function handleBatchStudentAttendance_(ss, scans, actor) {
         isCheckout: dupIsCheckout,
         studentName: student.name,
         error: dupIsCheckout
-          ? (student.name + ' sudah melakukan presensi pulang ' + targetSes.name + ' hari ini (' + prevTodayStd.timeIn + ' WIB).')
-          : (student.name + ' sudah melakukan presensi ' + targetSes.name + ' hari ini (' + prevTodayStd.timeIn + ' WIB).')
+          ? (student.name + ' sudah melakukan presensi pulang ' + targetSes.name + ' hari ini (' + prevRecordedTime + ' WIB).')
+          : (student.name + ' sudah melakukan presensi ' + targetSes.name + ' hari ini (' + prevRecordedTime + ' WIB).')
       });
       continue;
     }
 
-    // During Sesi Pulang / checkout mode or overtime checkout at school: NEVER mark Terlambat -> status is always Pulang
+    // During Sesi Pulang / checkout mode or overtime checkout at school: record in timeOut (NOT timeIn) with status Pulang
     var attStatus = inCheckoutMode ? 'Pulang' : (parts.hhmm > cutoff ? 'Terlambat' : 'Hadir');
     var clsName = classMap[String(student.classId)] || '';
     var newId = generateId_('satt');
@@ -3031,7 +3092,8 @@ function handleBatchStudentAttendance_(ss, scans, actor) {
       classId: student.classId || '',
       className: clsName,
       date: parts.date,
-      timeIn: parts.time,
+      timeIn: inCheckoutMode ? '' : parts.time,
+      timeOut: inCheckoutMode ? parts.time : '',
       status: attStatus,
       method: item.method || 'FACE_SCAN',
       notes: item.notes || '',
@@ -3072,6 +3134,7 @@ function handleBatchStudentAttendance_(ss, scans, actor) {
         className: record.className,
         date: record.date,
         timeIn: record.timeIn,
+        timeOut: record.timeOut,
         status: record.status,
         method: record.method
       },
@@ -3109,6 +3172,8 @@ function ensureStandaloneAttendanceSheet_(ss, sheetName) {
     sheet.appendRow(headers);
     sheet.getRange(1, 1, 1, headers.length).setFontWeight('bold');
     applyTextFormatForNewSheet_(sheet, headers);
+  } else if (headers.length > 0) {
+    ensureSheetColumnsExist_(sheet, sheetName, headers);
   }
   return sheet;
 }
@@ -3206,7 +3271,7 @@ function handleManualStudentAttendance_(ss, payload, actor) {
   }
 
   if (existing) {
-    var upd = updateRowCellsById_(attSheet, targetSheetName, existing.id, {
+    var updCells = {
       status: targetStatus,
       date: targetDate,
       notes: notes || existing.notes || '',
@@ -3214,7 +3279,11 @@ function handleManualStudentAttendance_(ss, payload, actor) {
       photoUrl: savedPhotoUrl,
       method: 'MANUAL',
       updatedBy: actor
-    }, payload.expectedUpdatedAt);
+    };
+    if (targetStatus === 'Pulang' && !existing.timeOut) {
+      updCells.timeOut = parts.time;
+    }
+    var upd = updateRowCellsById_(attSheet, targetSheetName, existing.id, updCells, payload.expectedUpdatedAt);
     if (!upd.success) return { success: false, mutated: false, conflict: upd.conflict, error: upd.error };
     writeAuditLog_(ss, actor, 'UPDATE', targetSheetName, existing.id, 'Koreksi status ' + student.name + ' (' + targetDate + ') -> ' + targetStatus + (savedPhotoFileId ? ' [Foto Drive]' : ''));
     return {
@@ -3227,6 +3296,7 @@ function handleManualStudentAttendance_(ss, payload, actor) {
     };
   }
 
+  var isManualCheckout = (targetStatus === 'Pulang');
   var newId = generateId_('satt');
   appendObjectRow_(attSheet, targetSheetName, {
     id: newId,
@@ -3238,7 +3308,8 @@ function handleManualStudentAttendance_(ss, payload, actor) {
     classId: student.classId || '',
     className: clsName,
     date: targetDate,
-    timeIn: parts.time,
+    timeIn: isManualCheckout ? '' : parts.time,
+    timeOut: isManualCheckout ? parts.time : '',
     status: targetStatus,
     method: 'MANUAL',
     notes: notes,
@@ -3375,9 +3446,10 @@ function handleTeacherAttendance_(ss, payload, actor) {
   var defaultCheckOutTimeT = settingsRowsT.length > 0 ? formatSettingsRow_(settingsRowsT[0]).checkOutTime : '15:00';
 
   var targetSession = resolveSessionForAttendance_(ss, 'teacher', payload.sessionId, parts.hhmm, false);
+  var isOvertimeFallbackT = false;
 
   // Overtime teacher checkout fallback: if teacher already checked in earlier today (open timeIn without timeOut)
-  // and is still at school past the session endTime / admin checkOutTime, allow check-out cleanly without rejection or Late status.
+  // and is still at school past the session endTime / admin checkOutTime, allow check-out cleanly with status Teladan.
   if (!targetSession && actionType === 'checkOut') {
     var teacherSessionsT = readSortedSessions_(ss).filter(function (s) {
       return s.targetType === 'teacher' && s.isActive;
@@ -3397,6 +3469,7 @@ function handleTeacherAttendance_(ss, payload, actor) {
             candRows[cr].status !== 'Sakit'
           ) {
             targetSession = candSes;
+            isOvertimeFallbackT = true;
             break;
           }
         }
@@ -3416,6 +3489,8 @@ function handleTeacherAttendance_(ss, payload, actor) {
 
   var cutoff = targetSession.lateCutoffTime || '07:15';
   var inCheckoutModeT = isSessionInCheckoutMode_(targetSession, defaultCheckOutTimeT, parts.hhmm);
+  var isOvertimeSessionT = isOvertimeFallbackT || !isTimeInSession_(parts.hhmm, targetSession.startTime, targetSession.endTime);
+  var checkoutStatusT = resolveTeacherCheckoutStatus_(targetSession, defaultCheckOutTimeT, parts.hhmm, isOvertimeSessionT);
   var attSheet = ensureSessionSheet_(ss, targetSession);
   var existingRows = readActiveRows_(ss, targetSession.sheetName);
   var todayRow = null;
@@ -3571,7 +3646,7 @@ function handleTeacherAttendance_(ss, payload, actor) {
       };
     }
 
-    // Case A: Standalone Sesi Pulang / Checkout Mode without an existing row in this session's sheet -> append fresh row with status 'Pulang' (NEVER 'Terlambat')
+    // Case A: Standalone Sesi Pulang / Checkout Mode without an existing row -> record ONLY in timeOut (NOT timeIn), status Pulang or Teladan
     if (!todayRow) {
       var outNewId = generateId_('tatt');
       var outRowObj = {
@@ -3583,9 +3658,9 @@ function handleTeacherAttendance_(ss, payload, actor) {
         nip: teacherNip,
         subject: teacherSubject,
         date: parts.date,
-        timeIn: parts.time,
+        timeIn: '',
         timeOut: parts.time,
-        status: 'Pulang',
+        status: checkoutStatusT,
         method: payload.faceVerified ? 'FACE_SCAN' : 'MANUAL',
         latitude: geoCheckOut.lat !== '' ? geoCheckOut.lat : '',
         longitude: geoCheckOut.lng !== '' ? geoCheckOut.lng : '',
@@ -3606,13 +3681,14 @@ function handleTeacherAttendance_(ss, payload, actor) {
         'TEACHER_CHECKOUT',
         targetSession.sheetName,
         outNewId,
-        teacherName + ' (NIP: ' + (teacherNip || '-') + ') pulang ' + targetSession.name + ' ' + parts.time + ' (Pulang)' +
+        teacherName + ' (NIP: ' + (teacherNip || '-') + ') pulang ' + targetSession.name + ' ' + parts.time + ' (' + checkoutStatusT + ')' +
           (geoCheckOut.distanceMeters !== '' ? (' | Jarak: ' + geoCheckOut.distanceMeters + 'm, Akurasi: ±' + (geoCheckOut.accuracyMeters || '-') + 'm') : '')
       );
       return {
         success: true,
         isCheckout: true,
-        message: 'Presensi pulang ' + targetSession.name + ' berhasil dicatat pada ' + parts.time + ' WIB (Status: Pulang).',
+        isTeladan: checkoutStatusT === 'Teladan',
+        message: 'Presensi pulang ' + targetSession.name + ' berhasil dicatat pada ' + parts.time + ' WIB (Status: ' + checkoutStatusT + ').',
         attendance: {
           id: outRowObj.id,
           sessionId: targetSession.id,
@@ -3622,9 +3698,9 @@ function handleTeacherAttendance_(ss, payload, actor) {
           nip: outRowObj.nip,
           subject: outRowObj.subject,
           date: outRowObj.date,
-          timeIn: outRowObj.timeIn,
+          timeIn: '',
           timeOut: outRowObj.timeOut,
-          status: 'Pulang',
+          status: checkoutStatusT,
           method: outRowObj.method,
           distanceMeters: geoCheckOut.distanceMeters !== '' ? geoCheckOut.distanceMeters : undefined,
           accuracyMeters: geoCheckOut.accuracyMeters !== '' ? geoCheckOut.accuracyMeters : undefined,
@@ -3633,13 +3709,18 @@ function handleTeacherAttendance_(ss, payload, actor) {
       };
     }
 
-    // Case B: Teacher already checked in earlier in this session -> record timeOut cleanly without ever marking Terlambat
+    // Case B: Teacher already checked in earlier in this session -> record timeOut; upgrade status to Teladan if staying late
     var outUpdateCells = {
       timeOut: parts.time,
       updatedBy: actor
     };
-    if (isCheckoutSession_(targetSession)) {
+    var finalCaseBStatus = todayRow.status || 'Tepat Waktu';
+    if (checkoutStatusT === 'Teladan') {
+      outUpdateCells.status = 'Teladan';
+      finalCaseBStatus = 'Teladan';
+    } else if (isCheckoutSession_(targetSession)) {
       outUpdateCells.status = 'Pulang';
+      finalCaseBStatus = 'Pulang';
     }
     var updOut = updateRowCellsById_(attSheet, targetSession.sheetName, todayRow.id, outUpdateCells);
     if (!updOut.success) return { success: false, mutated: false, error: updOut.error };
@@ -3650,13 +3731,14 @@ function handleTeacherAttendance_(ss, payload, actor) {
       'TEACHER_CHECKOUT',
       targetSession.sheetName,
       todayRow.id,
-      teacherName + ' (NIP: ' + (teacherNip || '-') + ') pulang ' + targetSession.name + ' ' + parts.time +
+      teacherName + ' (NIP: ' + (teacherNip || '-') + ') pulang ' + targetSession.name + ' ' + parts.time + ' (' + finalCaseBStatus + ')' +
         (geoCheckOut.distanceMeters !== '' ? (' | Jarak: ' + geoCheckOut.distanceMeters + 'm, Akurasi: ±' + (geoCheckOut.accuracyMeters || '-') + 'm') : '')
     );
     return {
       success: true,
       isCheckout: true,
-      message: 'Presensi pulang ' + targetSession.name + ' berhasil dicatat pada ' + parts.time + ' WIB.',
+      isTeladan: finalCaseBStatus === 'Teladan',
+      message: 'Presensi pulang ' + targetSession.name + ' berhasil dicatat pada ' + parts.time + ' WIB (Status: ' + finalCaseBStatus + ').',
       attendance: {
         id: todayRow.id,
         sessionId: targetSession.id,
@@ -3668,7 +3750,7 @@ function handleTeacherAttendance_(ss, payload, actor) {
         date: String(todayRow.date || parts.date),
         timeIn: String(todayRow.timeIn || ''),
         timeOut: parts.time,
-        status: isCheckoutSession_(targetSession) ? 'Pulang' : (todayRow.status || 'Tepat Waktu'),
+        status: finalCaseBStatus,
         method: todayRow.method || (payload.faceVerified ? 'FACE_SCAN' : 'MANUAL')
       }
     };
@@ -5410,7 +5492,7 @@ function handleGetTeacherHistory_(ss, params) {
   mine.sort(function (a, b) {
     var dCmp = String(b.date).localeCompare(String(a.date));
     if (dCmp !== 0) return dCmp;
-    return String(b.timeIn || '').localeCompare(String(a.timeIn || ''));
+    return String(b.timeOut || b.timeIn || '').localeCompare(String(a.timeOut || a.timeIn || ''));
   });
 
   return {
@@ -5484,7 +5566,7 @@ function handleGetTeacherRecap_(ss, params) {
   var totals = {
     totalTeachers: teachers.length,
     totalRecords: filtered.length,
-    tepatWaktu: 0, terlambat: 0, pulang: 0, izin: 0, sakit: 0,
+    tepatWaktu: 0, terlambat: 0, pulang: 0, teladan: 0, izin: 0, sakit: 0,
     hadirTotal: 0, belumPresensi: 0, attendanceRate: 0
   };
 
@@ -5495,40 +5577,43 @@ function handleGetTeacherRecap_(ss, params) {
     if (rec.status === 'Tepat Waktu') totals.tepatWaktu++;
     else if (rec.status === 'Terlambat') totals.terlambat++;
     else if (rec.status === 'Pulang') totals.pulang++;
+    else if (rec.status === 'Teladan') totals.teladan++;
     else if (rec.status === 'Izin') totals.izin++;
     else if (rec.status === 'Sakit') totals.sakit++;
 
-    if (!dailyMap[rec.date]) dailyMap[rec.date] = { date: rec.date, tepatWaktu: 0, terlambat: 0, pulang: 0, izin: 0, sakit: 0, total: 0 };
+    if (!dailyMap[rec.date]) dailyMap[rec.date] = { date: rec.date, tepatWaktu: 0, terlambat: 0, pulang: 0, teladan: 0, izin: 0, sakit: 0, total: 0 };
     dailyMap[rec.date].total++;
     if (rec.status === 'Tepat Waktu') dailyMap[rec.date].tepatWaktu++;
     else if (rec.status === 'Terlambat') dailyMap[rec.date].terlambat++;
     else if (rec.status === 'Pulang') dailyMap[rec.date].pulang++;
+    else if (rec.status === 'Teladan') dailyMap[rec.date].teladan++;
     else if (rec.status === 'Izin') dailyMap[rec.date].izin++;
     else if (rec.status === 'Sakit') dailyMap[rec.date].sakit++;
 
     if (!byTeacher[rec.teacherId]) byTeacher[rec.teacherId] = [];
     byTeacher[rec.teacherId].push(rec);
   }
-  totals.hadirTotal = totals.tepatWaktu + totals.terlambat + totals.pulang;
+  totals.hadirTotal = totals.tepatWaktu + totals.terlambat + totals.pulang + totals.teladan;
 
   var teacherSummaries = teachers.map(function (t) {
     var recs = (byTeacher[t.id] || []).sort(function (a, b) {
       var dCmp = String(b.date).localeCompare(String(a.date));
       if (dCmp !== 0) return dCmp;
-      return String(b.timeIn || '').localeCompare(String(a.timeIn || ''));
+      return String(b.timeOut || b.timeIn || '').localeCompare(String(a.timeOut || a.timeIn || ''));
     });
-    var tw = 0, tl = 0, pl = 0, iz = 0, sk = 0;
+    var tw = 0, tl = 0, pl = 0, tld = 0, iz = 0, sk = 0;
     for (var j = 0; j < recs.length; j++) {
       if (recs[j].status === 'Tepat Waktu') tw++;
       else if (recs[j].status === 'Terlambat') tl++;
       else if (recs[j].status === 'Pulang') pl++;
+      else if (recs[j].status === 'Teladan') tld++;
       else if (recs[j].status === 'Izin') iz++;
       else if (recs[j].status === 'Sakit') sk++;
     }
     var latest = recs[0] || null;
     if (!latest && period === 'daily') totals.belumPresensi++;
     var totalRec = recs.length;
-    var hadir = tw + tl + pl;
+    var hadir = tw + tl + pl + tld;
     return {
       teacherId: t.id,
       teacherName: t.name,
@@ -5538,6 +5623,7 @@ function handleGetTeacherRecap_(ss, params) {
       tepatWaktu: tw,
       terlambat: tl,
       pulang: pl,
+      teladan: tld,
       izin: iz,
       sakit: sk,
       totalHadir: hadir,
@@ -5615,6 +5701,7 @@ function handleGetStudentRecap_(ss, params) {
       className: a.className || '',
       date: recDate,
       timeIn: String(a.timeIn || ''),
+      timeOut: a.timeOut ? String(a.timeOut) : '',
       status: a.status,
       method: a.method || '',
       notes: a.notes || '',
@@ -5634,14 +5721,14 @@ function handleGetStudentRecap_(ss, params) {
   allRecords.sort(function (x, y) {
     var dCmp = String(y.date).localeCompare(String(x.date));
     if (dCmp !== 0) return dCmp;
-    return String(y.timeIn || '').localeCompare(String(x.timeIn || ''));
+    return String(y.timeOut || y.timeIn || '').localeCompare(String(x.timeOut || x.timeIn || ''));
   });
 
   var studentSummaries = students.map(function (s) {
     var recs = (attByStudent[s.id] || []).sort(function (x, y) {
       var dCmp = String(y.date).localeCompare(String(x.date));
       if (dCmp !== 0) return dCmp;
-      return String(y.timeIn || '').localeCompare(String(x.timeIn || ''));
+      return String(y.timeOut || y.timeIn || '').localeCompare(String(x.timeOut || x.timeIn || ''));
     });
     return {
       studentId: s.id,

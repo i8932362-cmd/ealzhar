@@ -269,7 +269,7 @@ function renderStudentSectionIntoDoc(
 
   const dailyBody =
     datesToList.length === 0
-      ? [['-', 'Belum ada catatan presensi harian pada periode ini', '-', '-', '-', '-', '-', '-']]
+      ? [['-', 'Belum ada catatan presensi harian pada periode ini', '-', '-', '-', '-', '-', '-', '-']]
       : datesToList.map((d, idx) => {
           const entry = dailyIndex.byStudent.get(student.id)?.get(d);
           const rec = entry?.primaryRecord;
@@ -282,6 +282,7 @@ function renderStudentSectionIntoDoc(
             getIndoDayName(d),
             entry ? entry.status : 'Belum Ada',
             rec?.timeIn || '-',
+            rec?.timeOut || '-',
             rec?.method || '-',
             sessionLabels,
             rec?.notes || '-',
@@ -292,19 +293,20 @@ function renderStudentSectionIntoDoc(
     startY: curY,
     margin: { left: marginX, right: marginX },
     theme: 'grid',
-    head: [['No', 'Tanggal', 'Hari', 'Status', 'Jam Masuk', 'Metode', 'Sesi', 'Keterangan']],
+    head: [['No', 'Tanggal', 'Hari', 'Status', 'Masuk', 'Pulang', 'Metode', 'Sesi', 'Keterangan']],
     body: dailyBody,
-    styles: { fontSize: 7.8, cellPadding: 1.8, textColor: [30, 41, 59] },
+    styles: { fontSize: 7.5, cellPadding: 1.7, textColor: [30, 41, 59] },
     headStyles: { fillColor: [30, 64, 175], textColor: 255, fontStyle: 'bold' },
     columnStyles: {
-      0: { halign: 'center', cellWidth: 9 },
-      1: { cellWidth: 23 },
-      2: { cellWidth: 16 },
-      3: { halign: 'center', cellWidth: 20, fontStyle: 'bold' },
-      4: { halign: 'center', cellWidth: 18 },
-      5: { cellWidth: 22 },
-      6: { cellWidth: 24 },
-      7: { cellWidth: 'auto' },
+      0: { halign: 'center', cellWidth: 8 },
+      1: { cellWidth: 21 },
+      2: { cellWidth: 14 },
+      3: { halign: 'center', cellWidth: 18, fontStyle: 'bold' },
+      4: { halign: 'center', cellWidth: 15 },
+      5: { halign: 'center', cellWidth: 15 },
+      6: { cellWidth: 20 },
+      7: { cellWidth: 22 },
+      8: { cellWidth: 'auto' },
     },
   });
 
@@ -372,6 +374,7 @@ function renderClassSummarySectionIntoDoc(
         row.student.gender,
         entry ? entry.status : 'Belum Ada',
         rec?.timeIn || '-',
+        rec?.timeOut || '-',
         sessionsText,
         rec?.method || '-',
         rec?.notes || '-',
@@ -382,20 +385,21 @@ function renderClassSummarySectionIntoDoc(
       startY: curY,
       margin: { left: marginX, right: marginX },
       theme: 'striped',
-      head: [['No', 'NIS', 'Nama Siswa', 'L/P', 'Status', 'Jam Masuk', 'Sesi', 'Metode', 'Keterangan']],
+      head: [['No', 'NIS', 'Nama Siswa', 'L/P', 'Status', 'Masuk', 'Pulang', 'Sesi', 'Metode', 'Keterangan']],
       body: rows,
-      styles: { fontSize: 8, cellPadding: 1.8 },
+      styles: { fontSize: 7.5, cellPadding: 1.7 },
       headStyles: { fillColor: [30, 64, 175], textColor: 255, fontStyle: 'bold' },
       columnStyles: {
-        0: { halign: 'center', cellWidth: 9 },
-        1: { cellWidth: 22 },
-        2: { cellWidth: 44 },
-        3: { halign: 'center', cellWidth: 10 },
-        4: { halign: 'center', cellWidth: 20, fontStyle: 'bold' },
-        5: { halign: 'center', cellWidth: 18 },
-        6: { cellWidth: 22 },
+        0: { halign: 'center', cellWidth: 8 },
+        1: { cellWidth: 20 },
+        2: { cellWidth: 38 },
+        3: { halign: 'center', cellWidth: 9 },
+        4: { halign: 'center', cellWidth: 18, fontStyle: 'bold' },
+        5: { halign: 'center', cellWidth: 15 },
+        6: { halign: 'center', cellWidth: 15 },
         7: { cellWidth: 20 },
-        8: { cellWidth: 'auto' },
+        8: { cellWidth: 17 },
+        9: { cellWidth: 'auto' },
       },
     });
   } else {

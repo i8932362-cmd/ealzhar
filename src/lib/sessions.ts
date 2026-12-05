@@ -156,6 +156,85 @@ export function isOvertimeCheckoutSession(
   return !isHhMmInSessionWindow(nowHhMm, session.startTime, session.endTime);
 }
 
+function addMinutesToHhMm(hhmm: string, deltaMinutes: number): string {
+  const baseMin = parseHhMmMinutes(hhmm);
+  if (baseMin === null) return hhmm;
+  const total = ((baseMin + deltaMinutes) % 1440 + 1440) % 1440;
+  const hh = Math.floor(total / 60);
+  const mm = total % 60;
+  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+}
+
+/**
+ * Resolves the HH:mm cutoff threshold after which a teacher checking out receives status 'Teladan'.
+ */
+export function getTeacherTeladanCutoff(
+  session?: AttendanceSession | null,
+  defaultCheckOutTime?: string | null
+): string | null {
+  if (!session) {
+    const co = normalizeHhMm24(defaultCheckOutTime, '15:00');
+    return addMinutesToHhMm(co, 30);
+  }
+
+  if (isCheckoutSession(session)) {
+    const cutoffStr = normalizeHhMm24(session.lateCutoffTime, '');
+    if (cutoffStr && isHhMmInSessionWindow(cutoffStr, session.startTime, session.endTime)) {
+      return cutoffStr;
+    }
+    const adminCo = normalizeHhMm24(defaultCheckOutTime, '');
+    if (adminCo && isHhMmInSessionWindow(adminCo, session.startTime, session.endTime)) {
+      return addMinutesToHhMm(adminCo, 30);
+    }
+    return addMinutesToHhMm(normalizeHhMm24(session.startTime, '15:00'), 30);
+  }
+
+  const adminCo = normalizeHhMm24(defaultCheckOutTime, '');
+  if (
+    adminCo &&
+    session.sessionMode !== 'checkIn' &&
+    isHhMmInSessionWindow(adminCo, session.startTime, session.endTime)
+  ) {
+    return addMinutesToHhMm(adminCo, 30);
+  }
+
+  return normalizeHhMm24(session.endTime, '16:00');
+}
+
+/**
+ * Determines whether teacher checkout status is 'Pulang' or 'Teladan' (staying/checking out past cutoff).
+ */
+export function resolveTeacherCheckoutStatus(
+  session?: AttendanceSession | null,
+  defaultCheckOutTime?: string | null,
+  nowHhMm: string = getWibNowHhMm(),
+  isOvertime: boolean = false
+): 'Pulang' | 'Teladan' {
+  if (isOvertime) return 'Teladan';
+  if (!session) return 'Pulang';
+  if (!isHhMmInSessionWindow(nowHhMm, session.startTime, session.endTime)) {
+    return 'Teladan';
+  }
+
+  const cutoffHhMm = getTeacherTeladanCutoff(session, defaultCheckOutTime);
+  if (!cutoffHhMm) return 'Pulang';
+
+  const startMin = parseHhMmMinutes(session.startTime);
+  const endMin = parseHhMmMinutes(session.endTime);
+  const nowMin = parseHhMmMinutes(nowHhMm);
+  const cutMin = parseHhMmMinutes(cutoffHhMm);
+  if (startMin === null || endMin === null || nowMin === null || cutMin === null) {
+    return 'Pulang';
+  }
+
+  if (startMin <= endMin) {
+    return nowMin > cutMin ? 'Teladan' : 'Pulang';
+  }
+  const relCut = (cutMin - startMin + 1440) % 1440;
+  const relNow = (nowMin - startMin + 1440) % 1440;
+  return relNow > relCut ? 'Teladan' : 'Pulang';
+}
+
 /**
  * Resolves the currently active session for a given targetType ('student' | 'teacher')
  * based on 24-hour WIB time. Automatically transitions as time passes, and keeps Sesi Pulang

@@ -18,6 +18,7 @@ export interface TeacherRecapSummaryRow {
   tepatWaktu: number;
   terlambat: number;
   pulang?: number;
+  teladan?: number;
   izin: number;
   sakit: number;
   totalHadir: number;
@@ -63,6 +64,7 @@ export interface TeacherRecapDailyBreakdown {
   tepatWaktu: number;
   terlambat: number;
   pulang?: number;
+  teladan?: number;
   izin: number;
   sakit: number;
   total: number;
@@ -74,6 +76,7 @@ export interface TeacherRecapTotals {
   tepatWaktu: number;
   terlambat: number;
   pulang?: number;
+  teladan?: number;
   izin: number;
   sakit: number;
   hadirTotal: number;
@@ -386,6 +389,9 @@ function applyStatusCellStyle(statusText: string, cell: { styles: { textColor?: 
   if (statusText === 'Tepat Waktu') {
     cell.styles.textColor = [4, 120, 87];
     cell.styles.fillColor = [236, 253, 245];
+  } else if (statusText === 'Teladan') {
+    cell.styles.textColor = [15, 118, 110];
+    cell.styles.fillColor = [204, 251, 241];
   } else if (statusText === 'Pulang') {
     cell.styles.textColor = [3, 105, 161];
     cell.styles.fillColor = [240, 249, 255];
@@ -627,7 +633,7 @@ export async function exportTeacherRecapPdf(params: {
   const allMergedRecords = [...recap.records, ...extraPermitRecords].sort((a, b) => {
     const dCmp = String(b.date || '').localeCompare(String(a.date || ''));
     if (dCmp !== 0) return dCmp;
-    return String(b.timeIn || '').localeCompare(String(a.timeIn || ''));
+    return String(b.timeOut || b.timeIn || '').localeCompare(String(a.timeOut || a.timeIn || ''));
   });
 
   // Clone & enrich teacherSummaries with any extra Tanpa Sesi Izin/Sakit records
@@ -694,6 +700,7 @@ export async function exportTeacherRecapPdf(params: {
     if (statusFilter === 'Tepat Waktu') return item.tepatWaktu > 0;
     if (statusFilter === 'Terlambat') return item.terlambat > 0;
     if (statusFilter === 'Pulang') return (item.pulang || 0) > 0;
+    if (statusFilter === 'Teladan') return (item.teladan || 0) > 0;
     if (statusFilter === 'Izin') return item.izin > 0;
     if (statusFilter === 'Sakit') return item.sakit > 0;
     if (statusFilter === 'Belum Presensi') return item.totalRecorded === 0;
@@ -751,6 +758,7 @@ export async function exportTeacherRecapPdf(params: {
     tepatWaktu: 0,
     terlambat: 0,
     pulang: 0,
+    teladan: 0,
     izin: 0,
     sakit: 0,
     hadirTotal: 0,
@@ -761,10 +769,12 @@ export async function exportTeacherRecapPdf(params: {
     if (r.status === 'Tepat Waktu') mergedTotals.tepatWaktu++;
     else if (r.status === 'Terlambat') mergedTotals.terlambat++;
     else if (r.status === 'Pulang') mergedTotals.pulang++;
+    else if (r.status === 'Teladan') mergedTotals.teladan++;
     else if (r.status === 'Izin') mergedTotals.izin++;
     else if (r.status === 'Sakit') mergedTotals.sakit++;
   }
-  mergedTotals.hadirTotal = mergedTotals.tepatWaktu + mergedTotals.terlambat + mergedTotals.pulang;
+  mergedTotals.hadirTotal =
+    mergedTotals.tepatWaktu + mergedTotals.terlambat + mergedTotals.pulang + mergedTotals.teladan;
   if (period === 'daily') {
     mergedTotals.belumPresensi = enrichedSummaries.filter((s) => s.latestStatus === 'Belum Presensi').length;
     mergedTotals.attendanceRate =
@@ -824,6 +834,7 @@ export async function exportTeacherRecapPdf(params: {
         'Tepat Waktu',
         'Terlambat',
         'Pulang',
+        'Teladan',
         'Izin',
         'Sakit',
         'Total Hadir',
@@ -836,6 +847,7 @@ export async function exportTeacherRecapPdf(params: {
         `${mergedTotals.tepatWaktu}`,
         `${mergedTotals.terlambat}`,
         `${mergedTotals.pulang}`,
+        `${mergedTotals.teladan}`,
         `${mergedTotals.izin}`,
         `${mergedTotals.sakit}`,
         `${mergedTotals.hadirTotal}`,
@@ -919,7 +931,7 @@ export async function exportTeacherRecapPdf(params: {
   } else {
     const periodRows =
       filteredSummaries.length === 0
-        ? [['-', '-', 'Tidak ada data guru yang sesuai filter', '-', '0', '0', '0', '0', '0', '0', '0', '0%']]
+        ? [['-', '-', 'Tidak ada data guru yang sesuai filter', '-', '0', '0', '0', '0', '0', '0', '0', '0', '0%']]
         : filteredSummaries.map((row, idx) => [
             `${idx + 1}`,
             row.nip || '-',
@@ -928,6 +940,7 @@ export async function exportTeacherRecapPdf(params: {
             `${row.tepatWaktu}`,
             `${row.terlambat}`,
             `${row.pulang || 0}`,
+            `${row.teladan || 0}`,
             `${row.izin}`,
             `${row.sakit}`,
             `${row.totalHadir}`,
@@ -948,6 +961,7 @@ export async function exportTeacherRecapPdf(params: {
           'Tepat',
           'Telat',
           'Pulang',
+          'Teladan',
           'Izin',
           'Sakit',
           'Hadir',
@@ -956,21 +970,22 @@ export async function exportTeacherRecapPdf(params: {
         ],
       ],
       body: periodRows,
-      styles: { fontSize: 7.4, cellPadding: 1.7, textColor: [30, 41, 59] },
+      styles: { fontSize: 7.2, cellPadding: 1.6, textColor: [30, 41, 59] },
       headStyles: { fillColor: [30, 64, 175], textColor: 255, fontStyle: 'bold', halign: 'center' },
       columnStyles: {
-        0: { halign: 'center', cellWidth: 8 },
-        1: { cellWidth: 22 },
-        2: { cellWidth: 38, fontStyle: 'bold' },
-        3: { cellWidth: 24 },
+        0: { halign: 'center', cellWidth: 7.5 },
+        1: { cellWidth: 20 },
+        2: { cellWidth: 34, fontStyle: 'bold' },
+        3: { cellWidth: 22 },
         4: { halign: 'center' },
         5: { halign: 'center' },
         6: { halign: 'center' },
         7: { halign: 'center' },
         8: { halign: 'center' },
-        9: { halign: 'center', fontStyle: 'bold' },
-        10: { halign: 'center' },
-        11: { halign: 'center', fontStyle: 'bold' },
+        9: { halign: 'center' },
+        10: { halign: 'center', fontStyle: 'bold' },
+        11: { halign: 'center' },
+        12: { halign: 'center', fontStyle: 'bold' },
       },
     });
   }
@@ -995,13 +1010,14 @@ export async function exportTeacherRecapPdf(params: {
       startY: curY,
       margin: { left: marginX, right: marginX },
       theme: 'grid',
-      head: [['No', 'Tanggal', 'Tepat Waktu', 'Terlambat', 'Pulang', 'Izin', 'Sakit', 'Total Catatan']],
+      head: [['No', 'Tanggal', 'Tepat Waktu', 'Terlambat', 'Pulang', 'Teladan', 'Izin', 'Sakit', 'Total Catatan']],
       body: recap.dailyBreakdown.map((d, idx) => [
         `${idx + 1}`,
         formatIndoDate(d.date),
         `${d.tepatWaktu}`,
         `${d.terlambat}`,
         `${d.pulang || 0}`,
+        `${d.teladan || 0}`,
         `${d.izin}`,
         `${d.sakit}`,
         `${d.total}`,
@@ -1222,23 +1238,25 @@ export async function exportIndividualTeacherPdf(params: {
   mergedRows.sort((a, b) => {
     const dCmp = String(b.date || '').localeCompare(String(a.date || ''));
     if (dCmp !== 0) return dCmp;
-    return String(b.timeIn || '').localeCompare(String(a.timeIn || ''));
+    return String(b.timeOut || b.timeIn || '').localeCompare(String(a.timeOut || a.timeIn || ''));
   });
 
   let tw = 0;
   let tl = 0;
   let pl = 0;
+  let tld = 0;
   let iz = 0;
   let sk = 0;
   for (const r of mergedRows) {
     if (r.status === 'Tepat Waktu') tw++;
     else if (r.status === 'Terlambat') tl++;
     else if (r.status === 'Pulang') pl++;
+    else if (r.status === 'Teladan') tld++;
     else if (r.status === 'Izin') iz++;
     else if (r.status === 'Sakit') sk++;
   }
   const total = mergedRows.length;
-  const hadir = tw + tl + pl;
+  const hadir = tw + tl + pl + tld;
   const rate = total > 0 ? Math.round((hadir / total) * 100) : 0;
 
   const evidenceItems: PdfPermitEvidenceItem[] = [];
@@ -1323,9 +1341,9 @@ export async function exportIndividualTeacherPdf(params: {
     startY: curY,
     margin: { left: marginX, right: marginX },
     theme: 'grid',
-    head: [['Total Catatan', 'Tepat Waktu', 'Terlambat', 'Pulang', 'Izin', 'Sakit', 'Total Hadir', 'Tingkat Hadir']],
-    body: [[`${total}`, `${tw}`, `${tl}`, `${pl}`, `${iz}`, `${sk}`, `${hadir}`, `${rate}%`]],
-    headStyles: { fillColor: [30, 58, 138], textColor: 255, fontSize: 7.5, halign: 'center' },
+    head: [['Total Catatan', 'Tepat Waktu', 'Terlambat', 'Pulang', 'Teladan', 'Izin', 'Sakit', 'Total Hadir', 'Tingkat Hadir']],
+    body: [[`${total}`, `${tw}`, `${tl}`, `${pl}`, `${tld}`, `${iz}`, `${sk}`, `${hadir}`, `${rate}%`]],
+    headStyles: { fillColor: [30, 58, 138], textColor: 255, fontSize: 7.3, halign: 'center' },
     bodyStyles: { fontSize: 8.8, fontStyle: 'bold', halign: 'center', textColor: [15, 23, 42] },
   });
 

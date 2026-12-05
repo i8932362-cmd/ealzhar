@@ -478,6 +478,7 @@ export const HomeroomDashboard: React.FC = () => {
           Kelas: currentClass?.name || '',
           Status: entry ? entry.status : 'Belum Ada',
           'Jam Masuk': rec?.timeIn || '-',
+          'Jam Pulang': rec?.timeOut || '-',
           Sesi: entry?.sessionRecords.map((s) => s.sessionName).filter(Boolean).join(', ') || '-',
           Metode: rec?.method || '-',
           Keterangan: rec?.notes || '-',
@@ -1383,6 +1384,7 @@ export const HomeroomDashboard: React.FC = () => {
                   <th className="py-3 px-3">L/P</th>
                   <th className="py-3 px-3">Status ({formatIndoDateShort(selectedDate)})</th>
                   <th className="py-3 px-3">Jam Masuk</th>
+                  <th className="py-3 px-3">Jam Pulang</th>
                   <th className="py-3 px-3">Sesi</th>
                   <th className="py-3 px-3">Metode</th>
                   <th className="py-3 px-3 text-right">Aksi</th>
@@ -1425,6 +1427,7 @@ export const HomeroomDashboard: React.FC = () => {
                         )}
                       </td>
                       <td className="py-3.5 px-3 font-mono text-slate-500">{att?.timeIn || '-'}</td>
+                      <td className="py-3.5 px-3 font-mono text-slate-500">{att?.timeOut || '-'}</td>
                       <td className="py-3.5 px-3 text-slate-500">{sessionNames || '-'}</td>
                       <td className="py-3.5 px-3 text-slate-500">{att?.method || '-'}</td>
                       <td className="py-3.5 px-3 text-right">
@@ -1970,7 +1973,7 @@ const StudentDetailModal: React.FC<{
                       {getIndoDayName(entry.date)}, {formatIndoDateShort(entry.date)}
                     </div>
                     <div className="text-[11px] text-slate-500">
-                      Jam: {entry.primaryRecord.timeIn || '-'} • {entry.primaryRecord.method || '-'}
+                      Masuk: {entry.primaryRecord.timeIn || '-'} • Pulang: {entry.primaryRecord.timeOut || '-'} • {entry.primaryRecord.method || '-'}
                       {entry.primaryRecord.notes ? ` • ${entry.primaryRecord.notes}` : ''}
                     </div>
                   </div>

@@ -64,6 +64,7 @@ interface TeacherRecapSummaryRow {
   tepatWaktu: number;
   terlambat: number;
   pulang?: number;
+  teladan?: number;
   izin: number;
   sakit: number;
   totalHadir: number;
@@ -90,14 +91,15 @@ interface TeacherRecapPayload {
   totals: {
     totalTeachers: number;
     totalRecords: number;
-  tepatWaktu: number;
-  terlambat: number;
-  pulang?: number;
-  izin: number;
-  sakit: number;
-  hadirTotal: number;
-  belumPresensi: number;
-  attendanceRate: number;
+    tepatWaktu: number;
+    terlambat: number;
+    pulang?: number;
+    teladan?: number;
+    izin: number;
+    sakit: number;
+    hadirTotal: number;
+    belumPresensi: number;
+    attendanceRate: number;
   };
   teacherSummaries: TeacherRecapSummaryRow[];
   records: TeacherAttendance[];
@@ -106,6 +108,7 @@ interface TeacherRecapPayload {
     tepatWaktu: number;
     terlambat: number;
     pulang?: number;
+    teladan?: number;
     izin: number;
     sakit: number;
     total: number;
@@ -120,6 +123,8 @@ function getTeacherStatusClass(status: string): string {
   switch (status) {
     case 'Tepat Waktu':
       return 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800';
+    case 'Teladan':
+      return 'bg-teal-50 text-teal-800 border-teal-200 dark:bg-teal-950/60 dark:text-teal-300 dark:border-teal-800';
     case 'Pulang':
       return 'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/60 dark:text-sky-300 dark:border-sky-800';
     case 'Terlambat':
@@ -490,6 +495,7 @@ export const PrincipalDashboard: React.FC = () => {
       if (tStatusFilter === 'Tepat Waktu') return row.tepatWaktu > 0;
       if (tStatusFilter === 'Terlambat') return row.terlambat > 0;
       if (tStatusFilter === 'Pulang') return (row.pulang || 0) > 0;
+      if (tStatusFilter === 'Teladan') return (row.teladan || 0) > 0;
       if (tStatusFilter === 'Izin') return row.izin > 0;
       if (tStatusFilter === 'Sakit') return row.sakit > 0;
       if (tStatusFilter === 'Belum Presensi') return row.totalRecorded === 0;
@@ -523,19 +529,21 @@ export const PrincipalDashboard: React.FC = () => {
     let tw = 0;
     let tl = 0;
     let pl = 0;
+    let tld = 0;
     let iz = 0;
     let sk = 0;
     for (const r of filteredIndividualHistory) {
       if (r.status === 'Tepat Waktu') tw++;
       else if (r.status === 'Terlambat') tl++;
       else if (r.status === 'Pulang') pl++;
+      else if (r.status === 'Teladan') tld++;
       else if (r.status === 'Izin') iz++;
       else if (r.status === 'Sakit') sk++;
     }
     const total = filteredIndividualHistory.length;
-    const hadir = tw + tl + pl;
+    const hadir = tw + tl + pl + tld;
     const rate = total > 0 ? Math.round((hadir / total) * 100) : 0;
-    return { tw, tl, pl, iz, sk, total, hadir, rate };
+    return { tw, tl, pl, tld, iz, sk, total, hadir, rate };
   }, [filteredIndividualHistory]);
 
   const handleExportTeacherExcel = () => {
@@ -569,6 +577,8 @@ export const PrincipalDashboard: React.FC = () => {
       Jabatan_Mapel: row.subject || '-',
       Tepat_Waktu: row.tepatWaktu,
       Terlambat: row.terlambat,
+      Pulang: row.pulang || 0,
+      Teladan: row.teladan || 0,
       Izin: row.izin,
       Sakit: row.sakit,
       Total_Hadir: row.totalHadir,
@@ -1443,6 +1453,7 @@ export const PrincipalDashboard: React.FC = () => {
                     <option value="Tepat Waktu">Tepat Waktu</option>
                     <option value="Terlambat">Terlambat</option>
                     <option value="Pulang">Pulang</option>
+                    <option value="Teladan">Teladan</option>
                     <option value="Izin">Izin</option>
                     <option value="Sakit">Sakit</option>
                     <option value="Belum Presensi">Belum Presensi</option>
@@ -1523,7 +1534,7 @@ export const PrincipalDashboard: React.FC = () => {
           {teacherViewMode === 'all' ? (
             <>
               {teacherRecap && (
-                <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
                   <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
                     <div className="text-[11px] text-slate-400 font-semibold">Guru Aktif</div>
                     <div className="text-2xl font-black text-slate-900 dark:text-white mt-1 tabular-nums">
@@ -1534,6 +1545,12 @@ export const PrincipalDashboard: React.FC = () => {
                     <div className="text-[11px] text-emerald-700 dark:text-emerald-300 font-semibold">Tepat Waktu</div>
                     <div className="text-2xl font-black text-emerald-700 dark:text-emerald-300 mt-1 tabular-nums">
                       {teacherRecap.totals.tepatWaktu}
+                    </div>
+                  </div>
+                  <div className="p-4 rounded-2xl bg-teal-50/70 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-900">
+                    <div className="text-[11px] text-teal-700 dark:text-teal-300 font-semibold">Teladan</div>
+                    <div className="text-2xl font-black text-teal-700 dark:text-teal-300 mt-1 tabular-nums">
+                      {teacherRecap.totals.teladan || 0}
                     </div>
                   </div>
                   <div className="p-4 rounded-2xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900">
@@ -1548,7 +1565,7 @@ export const PrincipalDashboard: React.FC = () => {
                       {teacherRecap.totals.izin + teacherRecap.totals.sakit}
                     </div>
                   </div>
-                  <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 col-span-2 sm:col-span-1">
+                  <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
                     <div className="text-[11px] text-slate-400 font-semibold">Tingkat Hadir</div>
                     <div className="text-2xl font-black text-indigo-600 dark:text-indigo-400 mt-1 tabular-nums">
                       {teacherRecap.totals.attendanceRate}%
@@ -1589,6 +1606,8 @@ export const PrincipalDashboard: React.FC = () => {
                             <>
                               <th className="py-3 px-3 text-center">Tepat Waktu</th>
                               <th className="py-3 px-3 text-center">Terlambat</th>
+                              <th className="py-3 px-3 text-center">Pulang</th>
+                              <th className="py-3 px-3 text-center">Teladan</th>
                               <th className="py-3 px-3 text-center">Izin</th>
                               <th className="py-3 px-3 text-center">Sakit</th>
                               <th className="py-3 px-3 text-center">Total Hadir</th>
@@ -1601,7 +1620,7 @@ export const PrincipalDashboard: React.FC = () => {
                       <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                         {filteredTeacherSummaries.length === 0 ? (
                           <tr>
-                            <td colSpan={9} className="py-8 text-center text-slate-400">
+                            <td colSpan={11} className="py-8 text-center text-slate-400">
                               Tidak ada data guru yang sesuai filter.
                             </td>
                           </tr>
@@ -1656,6 +1675,8 @@ export const PrincipalDashboard: React.FC = () => {
                                 <>
                                   <td className="py-3 px-3 text-center font-bold text-emerald-600">{row.tepatWaktu}</td>
                                   <td className="py-3 px-3 text-center font-bold text-amber-600">{row.terlambat}</td>
+                                  <td className="py-3 px-3 text-center font-bold text-sky-600">{row.pulang || 0}</td>
+                                  <td className="py-3 px-3 text-center font-bold text-teal-600">{row.teladan || 0}</td>
                                   <td className="py-3 px-3 text-center font-bold text-blue-600">{row.izin}</td>
                                   <td className="py-3 px-3 text-center font-bold text-purple-600">{row.sakit}</td>
                                   <td className="py-3 px-3 text-center font-black">
@@ -1761,7 +1782,7 @@ export const PrincipalDashboard: React.FC = () => {
             /* INDIVIDUAL TEACHER HISTORY VIEW */
             <div className="space-y-4">
               {selectedTeacherId && (
-                <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
                   <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
                     <div className="text-[11px] text-slate-400 font-semibold">Total Catatan</div>
                     <div className="text-2xl font-black text-slate-900 dark:text-white mt-1 tabular-nums">
@@ -1772,6 +1793,12 @@ export const PrincipalDashboard: React.FC = () => {
                     <div className="text-[11px] text-emerald-700 dark:text-emerald-300 font-semibold">Tepat Waktu</div>
                     <div className="text-2xl font-black text-emerald-700 dark:text-emerald-300 mt-1 tabular-nums">
                       {individualSummaryStats.tw}
+                    </div>
+                  </div>
+                  <div className="p-4 rounded-2xl bg-teal-50/70 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-900">
+                    <div className="text-[11px] text-teal-700 dark:text-teal-300 font-semibold">Teladan</div>
+                    <div className="text-2xl font-black text-teal-700 dark:text-teal-300 mt-1 tabular-nums">
+                      {individualSummaryStats.tld}
                     </div>
                   </div>
                   <div className="p-4 rounded-2xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900">
@@ -1786,7 +1813,7 @@ export const PrincipalDashboard: React.FC = () => {
                       {individualSummaryStats.iz + individualSummaryStats.sk}
                     </div>
                   </div>
-                  <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 col-span-2 sm:col-span-1">
+                  <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
                     <div className="text-[11px] text-slate-400 font-semibold">Tingkat Hadir</div>
                     <div className="text-2xl font-black text-indigo-600 dark:text-indigo-400 mt-1 tabular-nums">
                       {individualSummaryStats.rate}%
@@ -2379,6 +2406,7 @@ export const PrincipalDashboard: React.FC = () => {
                           {clsPeriod === 'daily' ? (
                             <>
                               <th className="py-3 px-3">Jam Masuk</th>
+                              <th className="py-3 px-3">Jam Pulang</th>
                               <th className="py-3 px-3">Sesi</th>
                               <th className="py-3 px-3">Status</th>
                               <th className="py-3 px-3">Metode &amp; Catatan</th>
@@ -2398,7 +2426,7 @@ export const PrincipalDashboard: React.FC = () => {
                       <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                         {filteredPerClassStudentRows.length === 0 ? (
                           <tr>
-                            <td colSpan={8} className="py-8 text-center text-slate-400">
+                            <td colSpan={9} className="py-8 text-center text-slate-400">
                               Tidak ada data siswa pada kelas ini.
                             </td>
                           </tr>
@@ -2419,6 +2447,9 @@ export const PrincipalDashboard: React.FC = () => {
                                   <>
                                     <td className="py-3 px-3 font-mono">
                                       {dailyEntry?.primaryRecord?.timeIn || '-'}
+                                    </td>
+                                    <td className="py-3 px-3 font-mono">
+                                      {dailyEntry?.primaryRecord?.timeOut || '-'}
                                     </td>
                                     <td className="py-3 px-3 text-slate-600 dark:text-slate-300">
                                       {dailyEntry?.primaryRecord?.sessionName || '-'}
@@ -2829,6 +2860,7 @@ export const PrincipalDashboard: React.FC = () => {
                         <div className="text-[11px] text-slate-500">
                           {ent.primaryRecord.sessionName || 'Sesi Harian'} • Masuk{' '}
                           {ent.primaryRecord.timeIn || '-'}
+                          {ent.primaryRecord.timeOut ? ` • Pulang ${ent.primaryRecord.timeOut}` : ''}
                         </div>
                         {ent.primaryRecord.notes && (
                           <div className="text-[11px] text-slate-400 italic">{ent.primaryRecord.notes}</div>
