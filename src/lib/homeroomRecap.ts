@@ -404,6 +404,8 @@ export function computeRecapForDates(
       } else if (entry.status === 'Hadir' || entry.status === 'Pulang') {
         hadir++;
       } else if (entry.status === 'Terlambat') {
+        // Terlambat hitungannya tetap hadir (terlambat disimpan sebagai sub-rincian kedisiplinan)
+        hadir++;
         terlambat++;
       } else if (entry.status === 'Izin') {
         izin++;
@@ -423,7 +425,7 @@ export function computeRecapForDates(
       sakit,
       alpa,
       belumAda,
-      totalRecorded: hadir + terlambat + izin + sakit + alpa,
+      totalRecorded: hadir + izin + sakit + alpa,
     };
   });
 
@@ -446,11 +448,18 @@ export function computeRecapForDates(
       const entry = studentMap?.get(date);
       if (!entry) continue;
       dailyEntries.push(entry);
-      if (entry.status === 'Hadir' || entry.status === 'Pulang') hadir++;
-      else if (entry.status === 'Terlambat') terlambat++;
-      else if (entry.status === 'Izin') izin++;
-      else if (entry.status === 'Sakit') sakit++;
-      else if (entry.status === 'Alpa') alpa++;
+      if (entry.status === 'Hadir' || entry.status === 'Pulang') {
+        hadir++;
+      } else if (entry.status === 'Terlambat') {
+        hadir++;
+        terlambat++;
+      } else if (entry.status === 'Izin') {
+        izin++;
+      } else if (entry.status === 'Sakit') {
+        sakit++;
+      } else if (entry.status === 'Alpa') {
+        alpa++;
+      }
     }
 
     sumH += hadir;
@@ -459,11 +468,11 @@ export function computeRecapForDates(
     sumS += sakit;
     sumA += alpa;
 
-    const totalRecorded = hadir + terlambat + izin + sakit + alpa;
+    const totalRecorded = hadir + izin + sakit + alpa;
     const effectiveDays = activeDatesInPeriod.length;
     const belumAda = Math.max(0, effectiveDays - totalRecorded);
     const denominator = effectiveDays > 0 ? effectiveDays : totalRecorded;
-    const attendanceRate = denominator > 0 ? Math.round(((hadir + terlambat) / denominator) * 100) : 0;
+    const attendanceRate = denominator > 0 ? Math.round((hadir / denominator) * 100) : 0;
 
     return {
       student,
@@ -480,10 +489,10 @@ export function computeRecapForDates(
     };
   });
 
-  const totalRecorded = sumH + sumT + sumI + sumS + sumA;
+  const totalRecorded = sumH + sumI + sumS + sumA;
   const maxPossible = students.length * activeDatesInPeriod.length;
   const rateDenom = maxPossible > 0 ? maxPossible : totalRecorded;
-  const attendanceRate = rateDenom > 0 ? Math.round(((sumH + sumT) / rateDenom) * 100) : 0;
+  const attendanceRate = rateDenom > 0 ? Math.round((sumH / rateDenom) * 100) : 0;
 
   return {
     totals: {

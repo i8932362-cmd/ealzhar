@@ -6193,7 +6193,7 @@ const TeacherRecapSection: React.FC<{
           <div className="p-4 rounded-2xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900">
             <div className="text-[11px] font-semibold text-amber-700 dark:text-amber-300">Terlambat</div>
             <div className="text-2xl font-black text-amber-700 dark:text-amber-300 mt-1">{recap.totals.terlambat}</div>
-            <div className="text-[11px] text-amber-600/80 dark:text-amber-400/80 mt-0.5">Melewati batas masuk</div>
+            <div className="text-[11px] text-amber-600/80 dark:text-amber-400/80 mt-0.5">Tetap dihitung hadir</div>
           </div>
 
           <div className="p-4 rounded-2xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900">
@@ -6244,8 +6244,11 @@ const TeacherRecapSection: React.FC<{
               >
                 <div className="text-[11px] font-bold text-slate-800 dark:text-slate-100">{formatTanggalIndo(day.date)}</div>
                 <div className="mt-1.5 flex flex-wrap gap-1 text-[10px] font-semibold">
-                  <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300">
-                    H:{day.tepatWaktu}
+                  <span
+                    className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300"
+                    title="Total Hadir (termasuk terlambat, pulang, dan teladan)"
+                  >
+                    H:{day.tepatWaktu + day.terlambat + (day.pulang || 0) + (day.teladan || 0)}
                   </span>
                   {day.terlambat > 0 && (
                     <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300">

@@ -5740,11 +5740,11 @@ function handleGetStudentRecap_(ss, params) {
 
   var classSummaries = classes.map(function (c) {
     var clsStudents = students.filter(function (s) { return String(s.classId) === String(c.id); });
-    var hadir = 0, terlambat = 0, pulang = 0, izin = 0, sakit = 0, alpa = 0;
+    var tepatWaktu = 0, terlambat = 0, pulang = 0, izin = 0, sakit = 0, alpa = 0;
     for (var ci = 0; ci < clsStudents.length; ci++) {
       var recs = attByStudent[clsStudents[ci].id] || [];
       for (var ri = 0; ri < recs.length; ri++) {
-        if (recs[ri].status === 'Hadir') hadir++;
+        if (recs[ri].status === 'Hadir') tepatWaktu++;
         else if (recs[ri].status === 'Terlambat') terlambat++;
         else if (recs[ri].status === 'Pulang') pulang++;
         else if (recs[ri].status === 'Izin') izin++;
@@ -5752,19 +5752,21 @@ function handleGetStudentRecap_(ss, params) {
         else if (recs[ri].status === 'Alpa') alpa++;
       }
     }
-    var total = hadir + terlambat + pulang + izin + sakit + alpa;
+    var hadirTotal = tepatWaktu + terlambat + pulang;
+    var total = hadirTotal + izin + sakit + alpa;
     return {
       classId: c.id,
       className: c.name,
       totalStudents: clsStudents.length,
-      hadir: hadir,
+      hadir: hadirTotal,
+      tepatWaktu: tepatWaktu,
       terlambat: terlambat,
       pulang: pulang,
       izin: izin,
       sakit: sakit,
       alpa: alpa,
       totalRecorded: total,
-      attendanceRate: total > 0 ? Math.round(((hadir + terlambat + pulang) / total) * 100) : 0
+      attendanceRate: total > 0 ? Math.round((hadirTotal / total) * 100) : 0
     };
   });
 

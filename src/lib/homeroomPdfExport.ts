@@ -165,7 +165,7 @@ function renderStudentSectionIntoDoc(
     startY: curY,
     margin: { left: marginX, right: marginX },
     theme: 'grid',
-    head: [['Hadir', 'Terlambat', 'Izin', 'Sakit', 'Alpa', 'Total Tercatat', 'Hari Aktif Kelas', 'Persentase']],
+    head: [['Total Hadir', 'Terlambat*', 'Izin', 'Sakit', 'Alpa', 'Total Tercatat', 'Hari Aktif Kelas', 'Persentase']],
     body: [
       [
         `${studentRow.hadir}`,
@@ -193,7 +193,12 @@ function renderStudentSectionIntoDoc(
     },
   });
 
-  curY = getLastTableY(doc, curY + 16) + 5;
+  curY = getLastTableY(doc, curY + 16) + 3.5;
+  doc.setFont('helvetica', 'italic');
+  doc.setFontSize(7.2);
+  doc.setTextColor(100, 116, 139);
+  doc.text('*Catatan: Status Terlambat tetap dihitung hadir dalam Total Hadir & Persentase.', marginX, curY);
+  curY += 4.5;
 
   // Optional Monthly breakdown if in Antar Bulanan mode
   if (mode === 'compare' && selectedMonths.length > 0) {
@@ -340,7 +345,7 @@ function renderClassSummarySectionIntoDoc(
     startY: curY,
     margin: { left: marginX, right: marginX },
     theme: 'grid',
-    head: [['Jumlah Siswa', 'Hadir', 'Terlambat', 'Izin', 'Sakit', 'Alpa', 'Hari Aktif', 'Rata-rata Hadir']],
+    head: [['Jumlah Siswa', 'Total Hadir', 'Terlambat*', 'Izin', 'Sakit', 'Alpa', 'Hari Aktif', 'Rata-rata Hadir']],
     body: [
       [
         `${studentRows.length}`,
@@ -357,7 +362,12 @@ function renderClassSummarySectionIntoDoc(
     bodyStyles: { fontSize: 9, fontStyle: 'bold', halign: 'center', textColor: [15, 23, 42] },
   });
 
-  curY = getLastTableY(doc, curY + 16) + 5;
+  curY = getLastTableY(doc, curY + 16) + 3.5;
+  doc.setFont('helvetica', 'italic');
+  doc.setFontSize(7.2);
+  doc.setTextColor(100, 116, 139);
+  doc.text('*Catatan: Siswa Terlambat tetap dihitung hadir dalam Total Hadir & Rata-rata Kehadiran.', marginX, curY);
+  curY += 4.5;
 
   if (mode === 'today') {
     // Daily Student Table

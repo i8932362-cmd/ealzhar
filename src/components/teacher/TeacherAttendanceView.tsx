@@ -1105,9 +1105,10 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
     const tepatWaktu = recapRecords.filter((r) => r.status === 'Tepat Waktu' || r.status === 'Pulang').length;
     const teladan = recapRecords.filter((r) => r.status === 'Teladan').length;
     const terlambat = recapRecords.filter((r) => r.status === 'Terlambat').length;
+    const hadirTotal = tepatWaktu + teladan + terlambat;
     const izin = recapRecords.filter((r) => r.status === 'Izin').length;
     const sakit = recapRecords.filter((r) => r.status === 'Sakit').length;
-    return { tepatWaktu, teladan, terlambat, izin, sakit, total: recapRecords.length };
+    return { tepatWaktu, teladan, terlambat, hadirTotal, izin, sakit, total: recapRecords.length };
   }, [recapRecords]);
 
   const handleStepRecap = (direction: -1 | 1) => {
@@ -1980,7 +1981,9 @@ export const TeacherAttendanceView: React.FC<TeacherAttendanceViewProps> = ({ on
                   ? `Rentang: ${rangeStartDate} s/d ${rangeEndDate}`
                   : 'Seluruh Riwayat Tersimpan'}
               </span>
-              <span className="font-semibold text-slate-400">{recapStats.total} Catatan</span>
+              <span className="font-semibold text-slate-500" title="Terlambat tetap dihitung hadir">
+                Hadir: <strong className="text-emerald-600 dark:text-emerald-400">{recapStats.hadirTotal}</strong> • {recapStats.total} Catatan
+              </span>
             </div>
 
             <div className="grid grid-cols-3 sm:grid-cols-5 gap-2 text-center">

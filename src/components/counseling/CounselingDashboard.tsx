@@ -368,7 +368,7 @@ export const CounselingDashboard: React.FC = () => {
         <div className="p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-6">
           <div>
             <h3 className="text-base font-bold text-slate-900 dark:text-white">Tingkat Kehadiran Antar Kelas</h3>
-            <p className="text-xs text-slate-500">Perbandingan persentase kehadiran dan jumlah alpa/terlambat di semua kelas</p>
+            <p className="text-xs text-slate-500">Perbandingan persentase kehadiran (terlambat tetap dihitung hadir) dan rincian alpa/terlambat di semua kelas</p>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -397,11 +397,11 @@ export const CounselingDashboard: React.FC = () => {
                 </div>
 
                 <div className="grid grid-cols-3 gap-2 text-center text-xs pt-1">
-                  <div className="p-2 rounded-xl bg-white dark:bg-slate-900">
-                    <span className="text-[10px] text-slate-400 block">Hadir</span>
+                  <div className="p-2 rounded-xl bg-white dark:bg-slate-900" title="Total hadir termasuk siswa terlambat">
+                    <span className="text-[10px] text-slate-400 block">Total Hadir</span>
                     <span className="font-bold text-emerald-600">{cls.hadir}</span>
                   </div>
-                  <div className="p-2 rounded-xl bg-white dark:bg-slate-900">
+                  <div className="p-2 rounded-xl bg-white dark:bg-slate-900" title="Tetap dihitung hadir">
                     <span className="text-[10px] text-slate-400 block">Terlambat</span>
                     <span className="font-bold text-amber-500">{cls.terlambat}</span>
                   </div>

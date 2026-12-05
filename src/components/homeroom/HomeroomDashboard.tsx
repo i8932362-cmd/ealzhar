@@ -339,13 +339,20 @@ export const HomeroomDashboard: React.FC = () => {
       students.forEach((s) => {
         const entry = dateMap?.get(s.id);
         if (!entry) return;
-        if (entry.status === 'Hadir') h++;
-        else if (entry.status === 'Terlambat') t++;
-        else if (entry.status === 'Izin') iz++;
-        else if (entry.status === 'Sakit') sk++;
-        else if (entry.status === 'Alpa') al++;
+        if (entry.status === 'Hadir' || entry.status === 'Pulang') {
+          h++;
+        } else if (entry.status === 'Terlambat') {
+          h++;
+          t++;
+        } else if (entry.status === 'Izin') {
+          iz++;
+        } else if (entry.status === 'Sakit') {
+          sk++;
+        } else if (entry.status === 'Alpa') {
+          al++;
+        }
       });
-      const recCount = h + t + iz + sk + al;
+      const recCount = h + iz + sk + al;
       return {
         totals: {
           hadir: h,
@@ -355,7 +362,7 @@ export const HomeroomDashboard: React.FC = () => {
           alpa: al,
           totalRecorded: recCount,
           activeDaysCount: recCount > 0 ? 1 : 0,
-          attendanceRate: students.length > 0 ? Math.round(((h + t) / students.length) * 100) : 0,
+          attendanceRate: students.length > 0 ? Math.round((h / students.length) * 100) : 0,
         },
         studentRows: dailyRecap.studentRows,
         dailyBreakdown: dailyRecap.dailyBreakdown,
@@ -689,12 +696,18 @@ export const HomeroomDashboard: React.FC = () => {
     let alpa = 0;
     students.forEach((s) => {
       const st = dateMap?.get(s.id)?.status;
-      if (st === 'Hadir') hadir++;
-      else if (st === 'Terlambat') telat++;
-      else if (st === 'Izin' || st === 'Sakit') izinSakit++;
-      else if (st === 'Alpa') alpa++;
+      if (st === 'Hadir' || st === 'Pulang') {
+        hadir++;
+      } else if (st === 'Terlambat') {
+        hadir++;
+        telat++;
+      } else if (st === 'Izin' || st === 'Sakit') {
+        izinSakit++;
+      } else if (st === 'Alpa') {
+        alpa++;
+      }
     });
-    return { hadir, telat, izinSakit, alpa, total: hadir + telat + izinSakit + alpa };
+    return { hadir, telat, izinSakit, alpa, total: hadir + izinSakit + alpa };
   };
 
   const detailStudentRow = useMemo(
@@ -887,6 +900,7 @@ export const HomeroomDashboard: React.FC = () => {
           <div className="text-2xl font-black text-emerald-600 mt-1">{activePeriodData.totals.hadir}</div>
           <span className="text-[11px] text-slate-400">
             {reportType === 'today' ? formatIndoDateShort(selectedDate) : `${activePeriodData.totals.activeDaysCount} hari aktif`}
+            {activePeriodData.totals.terlambat > 0 ? ` • Termasuk ${activePeriodData.totals.terlambat} telat` : ''}
           </span>
         </div>
 
@@ -894,7 +908,7 @@ export const HomeroomDashboard: React.FC = () => {
           <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">Terlambat</span>
           <div className="text-2xl font-black text-amber-500 mt-1">{activePeriodData.totals.terlambat}</div>
           <span className="text-[11px] text-slate-400">
-            &gt; {selectedSessionObj?.lateCutoffTime || activeStudentSession?.lateCutoffTime || settings?.lateCutoffTime || '07:15'} WIB
+            Tetap hadir (&gt; {selectedSessionObj?.lateCutoffTime || activeStudentSession?.lateCutoffTime || settings?.lateCutoffTime || '07:15'} WIB)
           </span>
         </div>
 
@@ -1864,14 +1878,17 @@ const StudentDetailModal: React.FC<{
       .sort((a, b) => b.date.localeCompare(a.date));
   }, [dailyIndex, student.id, candidateDates]);
 
-  const hadirCount = studentRow ? studentRow.hadir : entries.filter((h) => h.status === 'Hadir').length;
+  const hadirCount = studentRow
+    ? studentRow.hadir
+    : entries.filter((h) => h.status === 'Hadir' || h.status === 'Pulang' || h.status === 'Terlambat').length;
   const lateCount = studentRow ? studentRow.terlambat : entries.filter((h) => h.status === 'Terlambat').length;
+  const onTimeCount = Math.max(0, hadirCount - lateCount);
   const izinCount = studentRow
     ? studentRow.izin + studentRow.sakit
     : entries.filter((h) => h.status === 'Izin' || h.status === 'Sakit').length;
   const alpaCount = studentRow ? studentRow.alpa : entries.filter((h) => h.status === 'Alpa').length;
-  const total = hadirCount + lateCount + izinCount + alpaCount;
-  const rate = studentRow ? studentRow.attendanceRate : total > 0 ? Math.round(((hadirCount + lateCount) / total) * 100) : 0;
+  const total = hadirCount + izinCount + alpaCount;
+  const rate = studentRow ? studentRow.attendanceRate : total > 0 ? Math.round((hadirCount / total) * 100) : 0;
 
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-xs p-2 sm:p-4 animate-in fade-in duration-150">
@@ -1915,13 +1932,15 @@ const StudentDetailModal: React.FC<{
           <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-100 dark:border-amber-900">
             <span className="text-xs text-amber-600 dark:text-amber-400 font-semibold">Total Terlambat</span>
             <div className="text-3xl font-black text-amber-700 dark:text-amber-300 mt-1">{lateCount}x</div>
-            <span className="text-[10px] text-amber-500">Rekap harian</span>
+            <span className="text-[10px] text-amber-500">Tetap dihitung hadir</span>
           </div>
 
           <div className="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-100 dark:border-emerald-900">
-            <span className="text-xs text-emerald-600 dark:text-emerald-400 font-semibold">Tepat Waktu</span>
+            <span className="text-xs text-emerald-600 dark:text-emerald-400 font-semibold">Total Hadir</span>
             <div className="text-3xl font-black text-emerald-700 dark:text-emerald-300 mt-1">{hadirCount}x</div>
-            <span className="text-[10px] text-emerald-500">Rekap harian</span>
+            <span className="text-[10px] text-emerald-500">
+              {lateCount > 0 ? `${onTimeCount} tepat + ${lateCount} telat` : 'Rekap harian'}
+            </span>
           </div>
         </div>
 
@@ -1933,8 +1952,8 @@ const StudentDetailModal: React.FC<{
           <div className="w-full h-4 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden flex">
             {total > 0 && (
               <>
-                <div style={{ width: `${(hadirCount / total) * 100}%` }} className="bg-emerald-500" title="Hadir" />
-                <div style={{ width: `${(lateCount / total) * 100}%` }} className="bg-amber-500" title="Terlambat" />
+                <div style={{ width: `${(onTimeCount / total) * 100}%` }} className="bg-emerald-500" title="Tepat Waktu" />
+                <div style={{ width: `${(lateCount / total) * 100}%` }} className="bg-amber-500" title="Terlambat (Tetap Hadir)" />
                 <div style={{ width: `${(izinCount / total) * 100}%` }} className="bg-blue-500" title="Izin/Sakit" />
                 <div style={{ width: `${(alpaCount / total) * 100}%` }} className="bg-red-500" title="Alpa" />
               </>
@@ -1942,10 +1961,10 @@ const StudentDetailModal: React.FC<{
           </div>
           <div className="flex flex-wrap items-center gap-4 text-[11px] text-slate-500 pt-1">
             <span className="flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" /> Hadir ({hadirCount})
+              <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" /> Tepat Waktu ({onTimeCount})
             </span>
             <span className="flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-full bg-amber-500" /> Terlambat ({lateCount})
+              <span className="w-2.5 h-2.5 rounded-full bg-amber-500" /> Terlambat ({lateCount} • Tetap Hadir)
             </span>
             <span className="flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rounded-full bg-blue-500" /> Izin/Sakit ({izinCount})

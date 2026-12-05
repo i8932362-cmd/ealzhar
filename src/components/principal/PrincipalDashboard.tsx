@@ -226,7 +226,10 @@ export const PrincipalDashboard: React.FC = () => {
   );
 
   const presentStudentsToday = useMemo(
-    () => overviewSessionTodayAttendance.filter((a) => a.status === 'Hadir' || a.status === 'Terlambat').length,
+    () =>
+      overviewSessionTodayAttendance.filter(
+        (a) => a.status === 'Hadir' || a.status === 'Terlambat' || a.status === 'Pulang'
+      ).length,
     [overviewSessionTodayAttendance]
   );
   const lateStudentsToday = useMemo(
@@ -806,7 +809,7 @@ export const PrincipalDashboard: React.FC = () => {
         alpa: res.totals.alpa,
         rate:
           clsStudents.length > 0
-            ? Math.round(((res.totals.hadir + res.totals.terlambat) / clsStudents.length) * 100)
+            ? Math.round((res.totals.hadir / clsStudents.length) * 100)
             : 0,
       };
     });
@@ -1091,7 +1094,7 @@ export const PrincipalDashboard: React.FC = () => {
                 {presentStudentsToday}
               </div>
               <div className="text-[11px] text-slate-500">
-                {lateStudentsToday} terlambat • Sesi: {overviewStudentSessionLabel}
+                {lateStudentsToday} terlambat (tetap hadir) • Sesi: {overviewStudentSessionLabel}
               </div>
             </div>
 
@@ -1558,6 +1561,7 @@ export const PrincipalDashboard: React.FC = () => {
                     <div className="text-2xl font-black text-amber-700 dark:text-amber-300 mt-1 tabular-nums">
                       {teacherRecap.totals.terlambat}
                     </div>
+                    <div className="text-[10px] text-amber-600/80 dark:text-amber-400/80 mt-0.5">Tetap dihitung hadir</div>
                   </div>
                   <div className="p-4 rounded-2xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900">
                     <div className="text-[11px] text-blue-700 dark:text-blue-300 font-semibold">Izin / Sakit</div>
@@ -2339,15 +2343,23 @@ export const PrincipalDashboard: React.FC = () => {
                   </div>
                 </div>
                 <div className="p-4 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900">
-                  <div className="text-[11px] text-emerald-700 dark:text-emerald-300 font-semibold">Hadir</div>
+                  <div className="text-[11px] text-emerald-700 dark:text-emerald-300 font-semibold">Total Hadir</div>
                   <div className="text-2xl font-black text-emerald-700 dark:text-emerald-300 mt-1 tabular-nums">
                     {perClassComputation.totals.hadir}
                   </div>
+                  {perClassComputation.totals.terlambat > 0 && (
+                    <div className="text-[10px] text-emerald-600/80 dark:text-emerald-400/80 mt-0.5">
+                      Termasuk {perClassComputation.totals.terlambat} terlambat
+                    </div>
+                  )}
                 </div>
                 <div className="p-4 rounded-2xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900">
                   <div className="text-[11px] text-amber-700 dark:text-amber-300 font-semibold">Terlambat</div>
                   <div className="text-2xl font-black text-amber-700 dark:text-amber-300 mt-1 tabular-nums">
                     {perClassComputation.totals.terlambat}
+                  </div>
+                  <div className="text-[10px] text-amber-600/80 dark:text-amber-400/80 mt-0.5">
+                    Tetap dihitung hadir
                   </div>
                 </div>
                 <div className="p-4 rounded-2xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900">
