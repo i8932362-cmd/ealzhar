@@ -22,10 +22,20 @@ import {
   ClipboardList,
   Camera,
   RefreshCw,
+  FileText,
+  Loader2,
 } from 'lucide-react';
+import { useAuth } from '../../context/AuthContext.tsx';
 import { useSync } from '../../context/SyncContext.tsx';
 import { gasGet, getWibTodayStr } from '../../lib/api.ts';
+import { emitActionToast } from '../../lib/toast.ts';
 import { formatWibTime24, sortSessions } from '../../lib/sessions.ts';
+import {
+  TeacherPdfSchoolMeta,
+  TeacherRecapPayload as SharedTeacherRecapPayload,
+  exportTeacherRecapPdf,
+  exportIndividualTeacherPdf,
+} from '../../lib/teacherPdfExport.ts';
 import {
   mergeAttendanceSources,
   buildDailyAttendanceIndex,
@@ -143,10 +153,12 @@ function getStudentStatusClass(status: string): string {
 }
 
 export const PrincipalDashboard: React.FC = () => {
+  const { user: currentAuthUser } = useAuth();
   const {
     students,
     classes,
     teachers,
+    users,
     todayAttendance,
     faceTemplates,
     settings,
@@ -332,23 +344,42 @@ export const PrincipalDashboard: React.FC = () => {
   const [tDate, setTDate] = useState<string>(todayStr);
   const [tMonth, setTMonth] = useState<string>(todayStr.slice(0, 7));
   const [tSessionFilter, setTSessionFilter] = useState<string>(
-    () => activeTeacherSession?.id || teacherSessions[0]?.id || 'TANPA_SESI'
+    () => activeTeacherSession?.id || teacherSessions[0]?.id || 'ALL'
   );
   useEffect(() => {
     const validIds = new Set(teacherSessions.map((s) => s.id));
-    if (tSessionFilter === 'TANPA_SESI' || validIds.has(tSessionFilter)) return;
-    setTSessionFilter(activeTeacherSession?.id || teacherSessions[0]?.id || 'TANPA_SESI');
+    if (tSessionFilter === 'ALL' || tSessionFilter === 'TANPA_SESI' || validIds.has(tSessionFilter)) return;
+    setTSessionFilter(activeTeacherSession?.id || teacherSessions[0]?.id || 'ALL');
   }, [teacherSessions, activeTeacherSession?.id, tSessionFilter]);
 
   const tSessionFilterLabel = useMemo(() => {
+    if (tSessionFilter === 'ALL') return 'Semua Sesi (+ Izin/Sakit)';
     if (tSessionFilter === 'TANPA_SESI') return 'Izin / Sakit (Tanpa Sesi)';
     return teacherSessions.find((s) => s.id === tSessionFilter)?.name || 'Sesi Guru';
   }, [tSessionFilter, teacherSessions]);
+
+  const principalMeta = useMemo<TeacherPdfSchoolMeta>(() => {
+    const foundPrincipal = users.find((u) => u.role === 'kepala_sekolah');
+    return {
+      schoolName: settings?.schoolName || 'Yayasan Mambaul Ulum',
+      schoolAddress: settings?.foundationAddress || '',
+      schoolPhone: settings?.foundationPhone || '',
+      academicYear: settings?.academicYear || '2026/2027',
+      schoolLogo: settings?.schoolLogo || '',
+      principalName:
+        (currentAuthUser?.role === 'kepala_sekolah' ? currentAuthUser.name : foundPrincipal?.name) ||
+        'Kepala Sekolah',
+      principalNip:
+        (currentAuthUser?.role === 'kepala_sekolah' ? currentAuthUser.nip : foundPrincipal?.nip) || '',
+    };
+  }, [settings, users, currentAuthUser]);
 
   const [tSearch, setTSearch] = useState<string>('');
   const [tStatusFilter, setTStatusFilter] = useState<string>('ALL');
   const [teacherRecap, setTeacherRecap] = useState<TeacherRecapPayload | null>(null);
   const [loadingTeacherRecap, setLoadingTeacherRecap] = useState<boolean>(false);
+  const [exportingTeacherPdf, setExportingTeacherPdf] = useState<boolean>(false);
+  const [teacherPdfProgress, setTeacherPdfProgress] = useState<string>('');
 
   const [selectedTeacherId, setSelectedTeacherId] = useState<string>('');
   const [indDateFilter, setIndDateFilter] = useState<string>('');
@@ -491,18 +522,20 @@ export const PrincipalDashboard: React.FC = () => {
   const individualSummaryStats = useMemo(() => {
     let tw = 0;
     let tl = 0;
+    let pl = 0;
     let iz = 0;
     let sk = 0;
     for (const r of filteredIndividualHistory) {
       if (r.status === 'Tepat Waktu') tw++;
       else if (r.status === 'Terlambat') tl++;
+      else if (r.status === 'Pulang') pl++;
       else if (r.status === 'Izin') iz++;
       else if (r.status === 'Sakit') sk++;
     }
     const total = filteredIndividualHistory.length;
-    const hadir = tw + tl;
+    const hadir = tw + tl + pl;
     const rate = total > 0 ? Math.round((hadir / total) * 100) : 0;
-    return { tw, tl, iz, sk, total, hadir, rate };
+    return { tw, tl, pl, iz, sk, total, hadir, rate };
   }, [filteredIndividualHistory]);
 
   const handleExportTeacherExcel = () => {
@@ -548,6 +581,71 @@ export const PrincipalDashboard: React.FC = () => {
       wb,
       `Rekap_Presensi_Guru_${tPeriod === 'monthly' ? tMonth : tDate}.xlsx`
     );
+  };
+
+  const handleExportTeacherPdf = async () => {
+    if (exportingTeacherPdf) return;
+    setExportingTeacherPdf(true);
+    setTeacherPdfProgress('Menyiapkan PDF...');
+    try {
+      if (teacherViewMode === 'individual') {
+        const target = activeTeachers.find((t) => t.id === selectedTeacherId);
+        if (!target) {
+          emitActionToast({ type: 'error', message: 'Silakan pilih nama guru terlebih dahulu.' });
+          return;
+        }
+        await exportIndividualTeacherPdf({
+          teacher: {
+            id: target.id,
+            name: target.name,
+            nip: target.nip,
+            subject: target.subject,
+            email: target.email,
+          },
+          history: filteredIndividualHistory,
+          dateFilter: indDateFilter || undefined,
+          monthFilter: indMonthFilter || undefined,
+          sessionLabel: tSessionFilterLabel,
+          meta: principalMeta,
+          onProgress: (label) => setTeacherPdfProgress(label),
+        });
+        emitActionToast({
+          type: 'saved',
+          title: 'PDF Diunduh',
+          message: `PDF presensi ${target.name} berhasil diunduh.`,
+        });
+        return;
+      }
+
+      if (!teacherRecap) {
+        emitActionToast({ type: 'error', message: 'Data rekap guru belum siap.' });
+        return;
+      }
+
+      const activeIds = new Set(activeTeachers.map((t) => t.id));
+      await exportTeacherRecapPdf({
+        recap: teacherRecap as unknown as SharedTeacherRecapPayload,
+        period: tPeriod,
+        sessionFilter: tSessionFilter,
+        sessionLabel: tSessionFilterLabel,
+        searchQuery: tSearch,
+        statusFilter: tStatusFilter,
+        activeTeacherIds: activeIds,
+        meta: principalMeta,
+        onProgress: (label) => setTeacherPdfProgress(label),
+      });
+      emitActionToast({
+        type: 'saved',
+        title: 'PDF Diunduh',
+        message: 'PDF rekap presensi guru lengkap dengan bukti izin berhasil diunduh.',
+      });
+    } catch (err) {
+      console.error('Failed to export teacher PDF:', err);
+      emitActionToast({ type: 'error', message: 'Gagal membuat PDF rekap presensi guru.' });
+    } finally {
+      setExportingTeacherPdf(false);
+      setTeacherPdfProgress('');
+    }
   };
 
   // ============================================================================
@@ -1212,6 +1310,23 @@ export const PrincipalDashboard: React.FC = () => {
 
                 <button
                   type="button"
+                  onClick={handleExportTeacherPdf}
+                  disabled={
+                    exportingTeacherPdf ||
+                    (teacherViewMode === 'all' ? !teacherRecap : !selectedTeacherId || loadingIndividual)
+                  }
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-bold transition cursor-pointer"
+                >
+                  {exportingTeacherPdf ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <FileText className="w-3.5 h-3.5" />
+                  )}
+                  <span>{exportingTeacherPdf ? teacherPdfProgress || 'Menyiapkan PDF...' : 'Unduh PDF Lengkap'}</span>
+                </button>
+
+                <button
+                  type="button"
                   onClick={handleExportTeacherExcel}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition cursor-pointer"
                 >
@@ -1310,6 +1425,7 @@ export const PrincipalDashboard: React.FC = () => {
                     onChange={(e) => setTSessionFilter(e.target.value)}
                     className="px-3 py-2 text-xs font-semibold bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl"
                   >
+                    <option value="ALL">Semua Sesi (+ Izin/Sakit)</option>
                     {teacherSessions.map((ses) => (
                       <option key={ses.id} value={ses.id}>
                         {ses.name}
@@ -1353,6 +1469,7 @@ export const PrincipalDashboard: React.FC = () => {
                   onChange={(e) => setTSessionFilter(e.target.value)}
                   className="px-3 py-2.5 min-h-[42px] text-xs font-semibold bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl"
                 >
+                  <option value="ALL">Semua Sesi (+ Izin/Sakit)</option>
                   {teacherSessions.map((ses) => (
                     <option key={ses.id} value={ses.id}>
                       {ses.name}

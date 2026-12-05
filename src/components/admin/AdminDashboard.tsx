@@ -27,6 +27,7 @@ import {
   Loader2,
   X,
   BookOpen,
+  FileText,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.tsx';
 import { useSync } from '../../context/SyncContext.tsx';
@@ -61,6 +62,14 @@ import {
   isCheckoutSession,
   sortSessions,
 } from '../../lib/sessions.ts';
+import {
+  TeacherRecapSummaryRow,
+  TeacherRecapRecord,
+  TeacherRecapPayload,
+  TeacherPdfSchoolMeta,
+  exportTeacherRecapPdf,
+  exportIndividualTeacherPdf,
+} from '../../lib/teacherPdfExport.ts';
 import {
   loadFaceDetectionModels,
   areFaceModelsLoaded,
@@ -5599,75 +5608,7 @@ const BulkUploadSection: React.FC<{
 // ============================================================================
 // Sub-Component: Rekap Presensi Guru (Harian, Pekan, Bulanan - Sinkron Real-Time)
 // ============================================================================
-interface TeacherRecapSummaryRow {
-  teacherId: string;
-  teacherName: string;
-  nip: string;
-  subject: string;
-  email: string;
-  tepatWaktu: number;
-  terlambat: number;
-  pulang?: number;
-  izin: number;
-  sakit: number;
-  totalHadir: number;
-  totalRecorded: number;
-  belumPresensi: number;
-  attendanceRate: number;
-  latestDate: string | null;
-  latestTimeIn: string | null;
-  latestTimeOut: string | null;
-  latestStatus: string;
-  latestMethod: string | null;
-  notes: string | null;
-}
-
-interface TeacherRecapRecord {
-  id: string;
-  teacherId: string;
-  teacherName: string;
-  nip: string;
-  subject: string;
-  date: string;
-  timeIn: string;
-  timeOut?: string;
-  status: string;
-  method: string;
-  sessionId?: string;
-  sessionName?: string;
-  notes?: string;
-}
-
-interface TeacherRecapResponse {
-  period: 'daily' | 'weekly' | 'monthly';
-  targetDate: string;
-  month: string;
-  rangeStart: string;
-  rangeEnd: string;
-  totals: {
-    totalTeachers: number;
-    totalRecords: number;
-    tepatWaktu: number;
-    terlambat: number;
-    pulang?: number;
-    izin: number;
-    sakit: number;
-    hadirTotal: number;
-    belumPresensi: number;
-    attendanceRate: number;
-  };
-  teacherSummaries: TeacherRecapSummaryRow[];
-  records: TeacherRecapRecord[];
-  dailyBreakdown: Array<{
-    date: string;
-    tepatWaktu: number;
-    terlambat: number;
-    pulang?: number;
-    izin: number;
-    sakit: number;
-    total: number;
-  }>;
-}
+type TeacherRecapResponse = TeacherRecapPayload;
 
 function shiftUtcDateStr(dateStr: string, deltaDays: number): string {
   const [y, m, d] = dateStr.split('-').map(Number);
@@ -5702,7 +5643,7 @@ const TeacherRecapSection: React.FC<{
   teachers: Teacher[];
   sessions: AttendanceSession[];
 }> = ({ serverVersion, teachers, sessions }) => {
-  const { activeTeacherSession } = useSync();
+  const { activeTeacherSession, settings, users } = useSync();
   const teacherSessions = useMemo(
     () => sortSessions(sessions.filter((s) => s.targetType === 'teacher')),
     [sessions]
@@ -5712,20 +5653,53 @@ const TeacherRecapSection: React.FC<{
   const [selectedDate, setSelectedDate] = useState<string>(todayStr);
   const [selectedMonth, setSelectedMonth] = useState<string>(todayStr.slice(0, 7));
   const [sessionFilter, setSessionFilter] = useState<string>(
-    () => activeTeacherSession?.id || teacherSessions[0]?.id || 'TANPA_SESI'
+    () => activeTeacherSession?.id || teacherSessions[0]?.id || 'ALL'
   );
 
   useEffect(() => {
     const validIds = new Set(teacherSessions.map((s) => s.id));
-    if (sessionFilter === 'TANPA_SESI' || validIds.has(sessionFilter)) return;
-    setSessionFilter(activeTeacherSession?.id || teacherSessions[0]?.id || 'TANPA_SESI');
+    if (sessionFilter === 'ALL' || sessionFilter === 'TANPA_SESI' || validIds.has(sessionFilter)) return;
+    setSessionFilter(activeTeacherSession?.id || teacherSessions[0]?.id || 'ALL');
   }, [teacherSessions, activeTeacherSession?.id, sessionFilter]);
+
+  const sessionFilterLabel = useMemo(() => {
+    if (sessionFilter === 'ALL') return 'Semua Sesi (+ Izin/Sakit)';
+    if (sessionFilter === 'TANPA_SESI') return 'Izin / Sakit (Tanpa Sesi)';
+    return teacherSessions.find((s) => s.id === sessionFilter)?.name || 'Sesi Guru';
+  }, [sessionFilter, teacherSessions]);
+
+  const principalUser = useMemo(
+    () => users.find((u) => u.role === 'kepala_sekolah'),
+    [users]
+  );
+
+  const teacherPdfMeta = useMemo<TeacherPdfSchoolMeta>(
+    () => ({
+      schoolName: settings?.schoolName || 'Yayasan Mambaul Ulum',
+      schoolAddress: settings?.foundationAddress || '',
+      schoolPhone: settings?.foundationPhone || '',
+      academicYear: settings?.academicYear || '2026/2027',
+      schoolLogo: settings?.schoolLogo || '',
+      principalName: principalUser?.name || 'Kepala Sekolah',
+      principalNip: principalUser?.nip || '',
+    }),
+    [settings, principalUser]
+  );
 
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [recap, setRecap] = useState<TeacherRecapResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [lastUpdatedAt, setLastUpdatedAt] = useState<string>('');
+  const [exportingPdf, setExportingPdf] = useState<boolean>(false);
+  const [pdfProgressLabel, setPdfProgressLabel] = useState<string>('');
+  const [previewPhotoModal, setPreviewPhotoModal] = useState<{
+    src: string;
+    title: string;
+    subtitle: string;
+    status: string;
+    notes?: string;
+  } | null>(null);
 
   // Individual Teacher History Lookup by Date
   const [selectedTeacherId, setSelectedTeacherId] = useState<string>('');
@@ -5838,9 +5812,9 @@ const TeacherRecapSection: React.FC<{
     const q = searchQuery.trim().toLowerCase();
     const matchesSearch =
       !q ||
-      rec.teacherName.toLowerCase().includes(q) ||
-      rec.nip.toLowerCase().includes(q) ||
-      rec.subject.toLowerCase().includes(q);
+      String(rec.teacherName || '').toLowerCase().includes(q) ||
+      String(rec.nip || '').toLowerCase().includes(q) ||
+      String(rec.subject || '').toLowerCase().includes(q);
     if (!matchesSearch) return false;
     if (statusFilter !== 'ALL' && statusFilter !== 'Belum Presensi') {
       return rec.status === statusFilter;
@@ -5905,6 +5879,82 @@ const TeacherRecapSection: React.FC<{
     XLSX.writeFile(wb, `Rekap_Presensi_Guru_${labelPeriode}_${recap.rangeStart}_sd_${recap.rangeEnd}.xlsx`);
   };
 
+  const handleExportPdf = async () => {
+    if (!recap || exportingPdf) return;
+    setExportingPdf(true);
+    setPdfProgressLabel('Menyiapkan PDF...');
+    try {
+      const activeIds = new Set(teachers.filter((t) => t.isActive !== false).map((t) => t.id));
+      await exportTeacherRecapPdf({
+        recap,
+        period,
+        sessionFilter,
+        sessionLabel: sessionFilterLabel,
+        searchQuery,
+        statusFilter,
+        activeTeacherIds: activeIds,
+        meta: teacherPdfMeta,
+        onProgress: (label) => setPdfProgressLabel(label),
+      });
+      emitActionToast({
+        type: 'saved',
+        title: 'PDF Diunduh',
+        message: 'PDF rekap presensi guru lengkap dengan bukti izin berhasil diunduh.',
+      });
+    } catch (err) {
+      console.error('Failed to export teacher recap PDF:', err);
+      emitActionToast({
+        type: 'error',
+        message: 'Gagal membuat PDF rekap presensi guru.',
+      });
+    } finally {
+      setExportingPdf(false);
+      setPdfProgressLabel('');
+    }
+  };
+
+  const handleExportIndividualPdf = async () => {
+    if (!selectedTeacherId || exportingPdf) return;
+    const target = teachers.find((t) => t.id === selectedTeacherId);
+    if (!target) return;
+    const filteredInd = individualDateFilter
+      ? individualHistory.filter((h) => h.date === individualDateFilter)
+      : individualHistory;
+
+    setExportingPdf(true);
+    setPdfProgressLabel('Menyiapkan PDF guru...');
+    try {
+      await exportIndividualTeacherPdf({
+        teacher: {
+          id: target.id,
+          name: target.name,
+          nip: target.nip,
+          subject: target.subject,
+          email: target.email,
+        },
+        history: filteredInd,
+        dateFilter: individualDateFilter || undefined,
+        sessionLabel: sessionFilterLabel,
+        meta: teacherPdfMeta,
+        onProgress: (label) => setPdfProgressLabel(label),
+      });
+      emitActionToast({
+        type: 'saved',
+        title: 'PDF Diunduh',
+        message: `PDF presensi ${target.name} berhasil diunduh.`,
+      });
+    } catch (err) {
+      console.error('Failed to export individual teacher PDF:', err);
+      emitActionToast({
+        type: 'error',
+        message: 'Gagal membuat PDF riwayat guru.',
+      });
+    } finally {
+      setExportingPdf(false);
+      setPdfProgressLabel('');
+    }
+  };
+
   const statusBadge = (status: string) => {
     if (status === 'Tepat Waktu') {
       return 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300';
@@ -5966,9 +6016,19 @@ const TeacherRecapSection: React.FC<{
 
             <button
               type="button"
+              onClick={handleExportPdf}
+              disabled={!recap || exportingPdf}
+              className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white shadow-sm disabled:opacity-50 transition cursor-pointer"
+            >
+              {exportingPdf ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileText className="w-3.5 h-3.5" />}
+              <span>{exportingPdf ? pdfProgressLabel || 'Menyiapkan PDF...' : 'Unduh PDF Lengkap'}</span>
+            </button>
+
+            <button
+              type="button"
               onClick={handleExportExcel}
               disabled={!recap}
-              className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm disabled:opacity-50 transition"
+              className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm disabled:opacity-50 transition cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
               <span>Ekspor Excel</span>
@@ -6058,6 +6118,7 @@ const TeacherRecapSection: React.FC<{
               onChange={e => setSessionFilter(e.target.value)}
               className="px-3 py-2 text-xs font-semibold bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl"
             >
+              <option value="ALL">Semua Sesi (+ Izin/Sakit)</option>
               {teacherSessions.map(ses => (
                 <option key={ses.id} value={ses.id}>
                   {ses.name} ({ses.startTime}–{ses.endTime})
@@ -6255,8 +6316,30 @@ const TeacherRecapSection: React.FC<{
                             </span>
                           </td>
                           <td className="py-3 px-3 text-slate-500">
-                            <div>{row.latestMethod || '-'}</div>
-                            {row.notes && <div className="text-[11px] italic text-slate-400">{row.notes}</div>}
+                            <div className="flex flex-wrap items-center gap-2">
+                              <div>
+                                <div>{row.latestMethod || '-'}</div>
+                                {row.notes && <div className="text-[11px] italic text-slate-400">{row.notes}</div>}
+                              </div>
+                              {(row.latestPhotoUrl || row.latestPhotoFileId) && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setPreviewPhotoModal({
+                                      src: row.latestPhotoUrl || `gas-photo://${row.latestPhotoFileId}`,
+                                      title: `${row.teacherName} (${row.latestStatus})`,
+                                      subtitle: `NIP: ${row.nip || '-'} • ${formatTanggalIndo(row.latestDate || selectedDate)}`,
+                                      status: row.latestStatus,
+                                      notes: row.notes || undefined,
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 text-[10px] font-bold hover:underline cursor-pointer"
+                                >
+                                  <Camera className="w-3 h-3" />
+                                  <span>Foto</span>
+                                </button>
+                              )}
+                            </div>
                           </td>
                         </>
                       ) : (
@@ -6339,7 +6422,29 @@ const TeacherRecapSection: React.FC<{
                           {rec.status}
                         </span>
                       </td>
-                      <td className="py-2.5 px-3 text-slate-500 italic">{rec.notes || '-'}</td>
+                      <td className="py-2.5 px-3 text-slate-500 italic">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span>{rec.notes || '-'}</span>
+                          {(rec.photoUrl || rec.photoFileId) && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPreviewPhotoModal({
+                                  src: rec.photoUrl || `gas-photo://${rec.photoFileId}`,
+                                  title: `${rec.teacherName} (${rec.status})`,
+                                  subtitle: `${formatTanggalIndo(rec.date)} • ${rec.sessionName || '-'}`,
+                                  status: rec.status,
+                                  notes: rec.notes || undefined,
+                                })
+                              }
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 text-[10px] font-bold not-italic hover:underline cursor-pointer"
+                            >
+                              <Camera className="w-3 h-3" />
+                              <span>Foto</span>
+                            </button>
+                          )}
+                        </div>
+                      </td>
                     </tr>
                   ))
                 )}
@@ -6387,6 +6492,17 @@ const TeacherRecapSection: React.FC<{
                 className="px-3 py-2 rounded-xl text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
               >
                 Semua Tanggal
+              </button>
+            )}
+            {selectedTeacherId && (
+              <button
+                type="button"
+                onClick={handleExportIndividualPdf}
+                disabled={exportingPdf || loadingIndividual}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white shadow-sm disabled:opacity-50 transition cursor-pointer"
+              >
+                {exportingPdf ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileText className="w-3.5 h-3.5" />}
+                <span>Unduh PDF Guru</span>
               </button>
             )}
           </div>
@@ -6440,7 +6556,27 @@ const TeacherRecapSection: React.FC<{
                           </span>
                         </td>
                         <td className="py-2.5 px-3 text-slate-500">
-                          {h.method || '-'} {h.notes ? `• ${h.notes}` : ''}
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span>{h.method || '-'} {h.notes ? `• ${h.notes}` : ''}</span>
+                            {(h.photoUrl || h.photoFileId) && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPreviewPhotoModal({
+                                    src: h.photoUrl || `gas-photo://${h.photoFileId}`,
+                                    title: `${h.teacherName || 'Guru'} (${h.status})`,
+                                    subtitle: `${formatTanggalIndo(h.date)} • ${h.sessionName || '-'}`,
+                                    status: h.status,
+                                    notes: h.notes || undefined,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 text-[10px] font-bold hover:underline cursor-pointer"
+                              >
+                                <Camera className="w-3 h-3" />
+                                <span>Lihat Foto</span>
+                              </button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     ));
@@ -6451,6 +6587,46 @@ const TeacherRecapSection: React.FC<{
           )
         ) : null}
       </div>
+
+      {previewPhotoModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-xs"
+          onClick={() => setPreviewPhotoModal(null)}
+        >
+          <div
+            className="w-full max-w-lg rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100 dark:border-slate-800">
+              <div>
+                <h4 className="text-sm font-black text-slate-900 dark:text-white">{previewPhotoModal.title}</h4>
+                <p className="text-xs text-slate-500">{previewPhotoModal.subtitle}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewPhotoModal(null)}
+                className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-3">
+              <div className="rounded-2xl overflow-hidden bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex items-center justify-center max-h-[60vh]">
+                <DriveImage
+                  src={previewPhotoModal.src}
+                  alt={previewPhotoModal.title}
+                  className="max-h-[58vh] w-auto object-contain"
+                />
+              </div>
+              {previewPhotoModal.notes && (
+                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 text-xs text-slate-700 dark:text-slate-200">
+                  <span className="font-bold">Keterangan:</span> {previewPhotoModal.notes}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
